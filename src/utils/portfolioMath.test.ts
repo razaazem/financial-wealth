@@ -188,7 +188,7 @@ test('reconcileFundImports updates matching PQFT/Mahaana funds from MUFAP NAV up
 
   const mahaanaUpdated = result.updatedFunds.find((f) => f.id === 'demo_mahaana_vps_eq');
   assert.equal(mahaanaUpdated?.nav, 155.0);
-  assert.equal(mahaanaUpdated?.currentValue, Number((1497.62 * 155.0).toFixed(2)));
+  assert.equal(mahaanaUpdated?.currentValue, Number((DEMO_FUNDS[2].units * 155.0).toFixed(2)));
 
   assert.equal(result.newFundDrafts.length, 1);
   assert.equal(result.newFundDrafts[0].fundName, 'Meezan Cash Fund');

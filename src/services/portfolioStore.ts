@@ -346,7 +346,7 @@ export function subscribeCloudPortfolio(
     onSnapshot(
       query(collection(db, `users/${uid}/holdings`), where('ownerId', '==', uid), limit(150)),
       (snap) => {
-        state.holdings = snap.docs.map((d) => d.data() as PsxHolding);
+        state.holdings = snap.docs.map((d) => ({ ...(d.data() as PsxHolding), id: d.id }));
         loaded.holdings = true;
         emitIfReady();
       },
@@ -355,7 +355,7 @@ export function subscribeCloudPortfolio(
     onSnapshot(
       query(collection(db, `users/${uid}/funds`), where('ownerId', '==', uid), limit(100)),
       (snap) => {
-        state.funds = snap.docs.map((d) => d.data() as FundAccount);
+        state.funds = snap.docs.map((d) => ({ ...(d.data() as FundAccount), id: d.id }));
         loaded.funds = true;
         emitIfReady();
       },
@@ -364,7 +364,7 @@ export function subscribeCloudPortfolio(
     onSnapshot(
       query(collection(db, `users/${uid}/dividends`), where('ownerId', '==', uid), limit(150)),
       (snap) => {
-        state.dividends = snap.docs.map((d) => d.data() as DividendRecord);
+        state.dividends = snap.docs.map((d) => ({ ...(d.data() as DividendRecord), id: d.id }));
         loaded.dividends = true;
         emitIfReady();
       },
@@ -373,7 +373,7 @@ export function subscribeCloudPortfolio(
     onSnapshot(
       query(collection(db, `users/${uid}/alerts`), where('ownerId', '==', uid), limit(100)),
       (snap) => {
-        state.alerts = snap.docs.map((d) => d.data() as PriceAlert);
+        state.alerts = snap.docs.map((d) => ({ ...(d.data() as PriceAlert), id: d.id }));
         loaded.alerts = true;
         emitIfReady();
       },
@@ -382,7 +382,7 @@ export function subscribeCloudPortfolio(
     onSnapshot(
       query(collection(db, `users/${uid}/trades`), where('ownerId', '==', uid), limit(200)),
       (snap) => {
-        state.trades = snap.docs.map((d) => d.data() as TradeTransaction);
+        state.trades = snap.docs.map((d) => ({ ...(d.data() as TradeTransaction), id: d.id }));
         loaded.trades = true;
         emitIfReady();
       },
@@ -586,11 +586,11 @@ export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSn
 
     return {
       portfolios,
-      holdings: holdingsSnap.docs.map((d) => d.data() as PsxHolding),
-      funds: fundsSnap.docs.map((d) => d.data() as FundAccount),
-      dividends: divSnap.docs.map((d) => d.data() as DividendRecord),
-      alerts: alertSnap.docs.map((d) => d.data() as PriceAlert),
-      trades: tradesSnap.docs.map((d) => d.data() as TradeTransaction),
+      holdings: holdingsSnap.docs.map((d) => ({ ...(d.data() as PsxHolding), id: d.id })),
+      funds: fundsSnap.docs.map((d) => ({ ...(d.data() as FundAccount), id: d.id })),
+      dividends: divSnap.docs.map((d) => ({ ...(d.data() as DividendRecord), id: d.id })),
+      alerts: alertSnap.docs.map((d) => ({ ...(d.data() as PriceAlert), id: d.id })),
+      trades: tradesSnap.docs.map((d) => ({ ...(d.data() as TradeTransaction), id: d.id })),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
@@ -738,39 +738,61 @@ export async function upsertCloudHolding(
   holding: PsxHolding,
   isNew: boolean,
 ): Promise<void> {
-  const id = sanitizeId(holding.id);
+  const id = isNew ? sanitizeId(holding.id) : holding.id.trim();
   const portfolioId = sanitizeId(holding.portfolioId || DEFAULT_PORTFOLIO_ID);
   const path = `users/${uid}/holdings/${id}`;
   const ref = doc(db, `users/${uid}/holdings`, id);
+  const cleanSymbol = holding.symbol.trim().toUpperCase().slice(0, 16) || 'PSX';
+  const cleanName = holding.name.trim().slice(0, 140) || cleanSymbol;
+  const cleanSector = holding.sector.trim().slice(0, 80) || 'PSX Equity';
+  const cleanCategory = holding.shariahCategory.trim().slice(0, 80) || 'Other Shariah';
+  const cleanShares = Math.max(0.0001, Number(holding.shares) || 0.0001);
+  const cleanAvgCost = Math.max(0, Number(holding.avgCost) || 0);
+  const cleanCurrentPrice = Math.max(0, Number(holding.currentPrice) || 0);
+  const validSources = new Set(['MANUAL', 'INVESTIFY_SNAP', 'INVESTIFY_CSV', 'SCREENER']);
+  const cleanSource = validSources.has(holding.source) ? holding.source : 'MANUAL';
+
+  const createPayload = {
+    id,
+    ownerId: uid,
+    portfolioId,
+    symbol: cleanSymbol,
+    name: cleanName,
+    sector: cleanSector,
+    shariahCategory: cleanCategory,
+    shares: cleanShares,
+    avgCost: cleanAvgCost,
+    currentPrice: cleanCurrentPrice,
+    isKmi30: Boolean(holding.isKmi30),
+    source: cleanSource,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
     if (isNew) {
-      await setDoc(ref, {
-        id,
-        ownerId: uid,
-        portfolioId,
-        symbol: holding.symbol.toUpperCase().slice(0, 16),
-        name: holding.name.slice(0, 140),
-        sector: holding.sector.slice(0, 80),
-        shariahCategory: holding.shariahCategory.slice(0, 80),
-        shares: Math.max(0.01, Number(holding.shares)),
-        avgCost: Math.max(0, Number(holding.avgCost)),
-        currentPrice: Math.max(0, Number(holding.currentPrice)),
-        isKmi30: Boolean(holding.isKmi30),
-        source: holding.source,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(ref, createPayload);
     } else {
-      await updateDoc(ref, {
-        shares: Math.max(0.01, Number(holding.shares)),
-        avgCost: Math.max(0, Number(holding.avgCost)),
-        currentPrice: Math.max(0, Number(holding.currentPrice)),
-        sector: holding.sector.slice(0, 80),
-        shariahCategory: holding.shariahCategory.slice(0, 80),
-        isKmi30: Boolean(holding.isKmi30),
-        source: holding.source,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, {
+          name: cleanName,
+          shares: cleanShares,
+          avgCost: cleanAvgCost,
+          currentPrice: cleanCurrentPrice,
+          sector: cleanSector,
+          shariahCategory: cleanCategory,
+          isKmi30: Boolean(holding.isKmi30),
+          source: cleanSource,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code === 'not-found') {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
@@ -778,7 +800,7 @@ export async function upsertCloudHolding(
 }
 
 export async function deleteCloudHolding(uid: string, holdingId: string): Promise<void> {
-  const id = sanitizeId(holdingId);
+  const id = holdingId.trim();
   const path = `users/${uid}/holdings/${id}`;
   try {
     await deleteDoc(doc(db, `users/${uid}/holdings`, id));
@@ -788,41 +810,66 @@ export async function deleteCloudHolding(uid: string, holdingId: string): Promis
 }
 
 export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boolean): Promise<void> {
-  const id = sanitizeId(fund.id);
+  const id = isNew ? sanitizeId(fund.id) : fund.id.trim();
   const portfolioId = sanitizeId(fund.portfolioId || DEFAULT_PORTFOLIO_ID);
   const path = `users/${uid}/funds/${id}`;
   const ref = doc(db, `users/${uid}/funds`, id);
+  const cleanFundName = fund.fundName.trim().slice(0, 140) || 'Islamic Mutual Fund';
+  const cleanUnits = Math.max(0, Number(fund.units) || 0);
+  const cleanNav = Math.max(0, Number(fund.nav) || 0);
+  const cleanInvested = Math.max(0, Number(fund.investedAmount) || 0);
+  const cleanCurrentValue = Math.max(0, Number(fund.currentValue) || 0);
+  const validProviders = new Set(['PQFT', 'MAHAANA', 'OTHER']);
+  const cleanProvider = validProviders.has(fund.provider) ? fund.provider : 'OTHER';
+  const validAccountTypes = new Set(['MUTUAL_FUND', 'RETIREMENT_VPS']);
+  const cleanAccountType = validAccountTypes.has(fund.accountType) ? fund.accountType : 'MUTUAL_FUND';
+  const validProfiles = new Set(['LOW_RISK_SHARIAH', 'BALANCED_SHARIAH', 'EQUITY_SHARIAH']);
+  const cleanRiskProfile = validProfiles.has(fund.riskProfile) ? fund.riskProfile : 'LOW_RISK_SHARIAH';
+  const validSources = new Set(['MANUAL', 'SNAP_UPLOAD', 'MUFAP_SYNC']);
+  const cleanSource = validSources.has(fund.lastUpdatedSource) ? fund.lastUpdatedSource : 'MANUAL';
+
+  const createPayload = {
+    id,
+    ownerId: uid,
+    portfolioId,
+    provider: cleanProvider,
+    fundName: cleanFundName,
+    accountType: cleanAccountType,
+    riskProfile: cleanRiskProfile,
+    units: cleanUnits,
+    nav: cleanNav,
+    investedAmount: cleanInvested,
+    currentValue: cleanCurrentValue,
+    lastUpdatedSource: cleanSource,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
     if (isNew) {
-      await setDoc(ref, {
-        id,
-        ownerId: uid,
-        portfolioId,
-        provider: fund.provider,
-        fundName: fund.fundName.slice(0, 140),
-        accountType: fund.accountType,
-        riskProfile: fund.riskProfile,
-        units: Math.max(0, Number(fund.units)),
-        nav: Math.max(0, Number(fund.nav)),
-        investedAmount: Math.max(0, Number(fund.investedAmount)),
-        currentValue: Math.max(0, Number(fund.currentValue)),
-        lastUpdatedSource: fund.lastUpdatedSource,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(ref, createPayload);
     } else {
-      await updateDoc(ref, {
-        fundName: fund.fundName.slice(0, 140),
-        provider: fund.provider,
-        accountType: fund.accountType,
-        riskProfile: fund.riskProfile,
-        units: Math.max(0, Number(fund.units)),
-        nav: Math.max(0, Number(fund.nav)),
-        investedAmount: Math.max(0, Number(fund.investedAmount)),
-        currentValue: Math.max(0, Number(fund.currentValue)),
-        lastUpdatedSource: fund.lastUpdatedSource,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, {
+          fundName: cleanFundName,
+          provider: cleanProvider,
+          accountType: cleanAccountType,
+          riskProfile: cleanRiskProfile,
+          units: cleanUnits,
+          nav: cleanNav,
+          investedAmount: cleanInvested,
+          currentValue: cleanCurrentValue,
+          lastUpdatedSource: cleanSource,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code === 'not-found') {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);

@@ -18,6 +18,8 @@ interface Kmi30ScreenerViewProps {
 
 type SortKey =
   | 'DEFAULT'
+  | 'ONE_YEAR_DESC'
+  | 'CHANGE_DESC'
   | 'WEIGHT_DESC'
   | 'PE_ASC'
   | 'YIELD_DESC'
@@ -25,7 +27,7 @@ type SortKey =
   | 'DEBT_ASC'
   | 'PURIF_ASC';
 
-type IndexFilter = 'ALL' | 'KMI_30' | 'KSE_100_SHARIAH';
+type IndexFilter = 'ALL' | 'KMI_30' | 'KSE_100_SHARIAH' | 'KMI_ALL_SHARE';
 
 export function Kmi30ScreenerView({
   kmi30Universe,
@@ -40,6 +42,7 @@ export function Kmi30ScreenerView({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [sortBy, setSortBy] = useState<SortKey>('DEFAULT');
+  const [visibleLimit, setVisibleLimit] = useState(50);
   const [selectedStock, setSelectedStock] = useState<Kmi30Stock | null>(null);
   const [quickShares, setQuickShares] = useState('100');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -85,10 +88,18 @@ export function Kmi30ScreenerView({
     });
 
     const sorted = [...matching];
-    if (sortBy === 'WEIGHT_DESC') {
+    if (sortBy === 'ONE_YEAR_DESC') {
+      sorted.sort((a, b) => (b.oneYearChangePct ?? -999) - (a.oneYearChangePct ?? -999));
+    } else if (sortBy === 'CHANGE_DESC') {
+      sorted.sort((a, b) => b.changePct - a.changePct);
+    } else if (sortBy === 'WEIGHT_DESC') {
       sorted.sort((a, b) => b.psxIndexWeightPct - a.psxIndexWeightPct);
     } else if (sortBy === 'PE_ASC') {
-      sorted.sort((a, b) => a.ratios.peRatio - b.ratios.peRatio);
+      sorted.sort((a, b) => {
+        const pa = a.ratios.peRatio > 0 ? a.ratios.peRatio : 9999;
+        const pb = b.ratios.peRatio > 0 ? b.ratios.peRatio : 9999;
+        return pa - pb;
+      });
     } else if (sortBy === 'YIELD_DESC') {
       sorted.sort((a, b) => b.ratios.dividendYieldPct - a.ratios.dividendYieldPct);
     } else if (sortBy === 'ROE_DESC') {
@@ -224,7 +235,7 @@ export function Kmi30ScreenerView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                All Shariah ({kmi30Universe.length})
+                All PSX ({kmi30Universe.length})
               </button>
             </div>
 
@@ -239,6 +250,10 @@ export function Kmi30ScreenerView({
                   {
                     id: 'KSE_100_SHARIAH',
                     label: `KSE-100 Sh (${kmi30Universe.filter((s) => s.indexMembership === 'KSE_100_SHARIAH').length})`,
+                  },
+                  {
+                    id: 'KMI_ALL_SHARE',
+                    label: `KMI All (${kmi30Universe.filter((s) => s.indexMembership === 'KMI_ALL_SHARE').length})`,
                   },
                 ] as const
               ).map((opt) => (
@@ -269,6 +284,8 @@ export function Kmi30ScreenerView({
               <option value="DEFAULT">
                 {scopeMode === 'PORTFOLIO' ? 'Sort: Portfolio Weight' : 'Sort: Index Order'}
               </option>
+              <option value="ONE_YEAR_DESC">Sort: Best 1Y Perf</option>
+              <option value="CHANGE_DESC">Sort: Top 1D Gainers</option>
               <option value="WEIGHT_DESC">Sort: Highest PSX Wt%</option>
               <option value="PE_ASC">Sort: Lowest P/E</option>
               <option value="YIELD_DESC">Sort: Highest Div Yield</option>
@@ -284,10 +301,13 @@ export function Kmi30ScreenerView({
               />
               <input
                 type="search"
-                aria-label="Search KMI-30 and KSE-100 Shariah stocks"
-                placeholder="Search ticker or sector..."
+                aria-label="Search KMI-30 and all PSX stocks"
+                placeholder="Search any PSX ticker or sector..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (e.target.value.trim()) setScopeMode('UNIVERSE');
+                }}
                 className="w-full h-9 pl-9 pr-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
               />
             </div>
@@ -513,8 +533,16 @@ export function Kmi30ScreenerView({
                   </td>
                 </tr>
               ) : (
-                filtered.map((s) => {
+                filtered.slice(0, searchQuery.trim() ? filtered.length : visibleLimit).map((s) => {
                   const isHeld = heldSymbols.has(s.symbol);
+                  const indexLabel =
+                    s.indexMembership === 'KMI_30'
+                      ? 'KMI-30'
+                      : s.indexMembership === 'KSE_100_SHARIAH'
+                        ? 'KSE-100 Sh'
+                        : s.indexMembership === 'KMI_ALL_SHARE'
+                          ? 'KMI All'
+                          : 'PSX';
 
                   return (
                     <tr key={s.symbol} className="hover:bg-slate-50 transition-colors">
@@ -531,7 +559,7 @@ export function Kmi30ScreenerView({
                             </span>
                           </div>
                           <div className="text-xs text-slate-500 truncate max-w-[140px]">
-                            {s.indexMembership === 'KMI_30' ? 'KMI-30' : 'KSE-100 Sh'} · {s.name}
+                            {indexLabel} · {s.name}
                           </div>
                         </button>
                       </td>
@@ -547,31 +575,41 @@ export function Kmi30ScreenerView({
                         >
                           {s.changePct >= 0 ? '+' : ''}
                           {s.changePct.toFixed(2)}%
+                          {s.oneYearChangePct !== undefined && (
+                            <span className="ml-1 text-[11px]">
+                              (1Y {s.oneYearChangePct >= 0 ? '+' : ''}
+                              {s.oneYearChangePct.toFixed(0)}%)
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {s.ratios.peRatio.toFixed(2)}x
+                        {s.ratios.peRatio > 0 ? `${s.ratios.peRatio.toFixed(2)}x` : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {s.ratios.eps.toFixed(2)}
+                        {s.ratios.eps > 0 ? s.ratios.eps.toFixed(2) : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {s.ratios.pbRatio.toFixed(2)}x
+                        {s.ratios.roePct > 0 ? `${s.ratios.pbRatio.toFixed(2)}x` : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {s.ratios.roePct.toFixed(1)}%
+                        {s.ratios.roePct > 0 ? `${s.ratios.roePct.toFixed(1)}%` : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-800 whitespace-nowrap">
-                        {s.ratios.dividendYieldPct.toFixed(2)}%
+                        {s.ratios.dividendYieldPct > 0 ? `${s.ratios.dividendYieldPct.toFixed(2)}%` : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {s.ratios.debtToEquity.toFixed(2)}
+                        {s.ratios.roePct > 0 ? s.ratios.debtToEquity.toFixed(2) : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {s.shariahScreening.debtToAssetsPct.toFixed(1)}%
+                        {s.shariahScreening.debtToAssetsPct > 0
+                          ? `${s.shariahScreening.debtToAssetsPct.toFixed(1)}%`
+                          : '—'}
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {s.shariahScreening.charityPurificationPct.toFixed(2)}%
+                        {s.shariahScreening.charityPurificationPct > 0
+                          ? `${s.shariahScreening.charityPurificationPct.toFixed(2)}%`
+                          : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         {isHeld ? (
@@ -602,6 +640,20 @@ export function Kmi30ScreenerView({
             </tbody>
           </table>
         </div>
+        {!searchQuery.trim() && filtered.length > visibleLimit && (
+          <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Showing {visibleLimit} of {filtered.length} matching PSX stocks
+            </span>
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((prev) => prev + 50)}
+              className="font-medium text-emerald-800 hover:underline"
+            >
+              Show 50 More Stocks
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Stock Financial & Shariah Detail Modal */}
@@ -619,9 +671,15 @@ export function Kmi30ScreenerView({
                   {selectedStock.symbol} — {selectedStock.name}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {selectedStock.indexMembership === 'KMI_30' ? 'KMI-30 Index' : 'KSE-100 Shariah'} ·{' '}
-                  {selectedStock.psxIndexWeightPct.toFixed(2)}% PSX Wt · {selectedStock.shariahCategory} ·{' '}
-                  {selectedStock.shariahScreening.compliantStatus}
+                  {selectedStock.indexMembership === 'KMI_30'
+                    ? 'KMI-30 Index'
+                    : selectedStock.indexMembership === 'KSE_100_SHARIAH'
+                      ? 'KSE-100 Shariah'
+                      : selectedStock.indexMembership === 'KMI_ALL_SHARE'
+                        ? 'KMI All-Share'
+                        : 'PSX All-Share'}{' '}
+                  · {selectedStock.psxIndexWeightPct.toFixed(2)}% PSX Wt ·{' '}
+                  {selectedStock.shariahCategory} · {selectedStock.shariahScreening.compliantStatus}
                 </p>
               </div>
               <button
@@ -636,9 +694,29 @@ export function Kmi30ScreenerView({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                <div className="text-xs text-slate-500">Live Price</div>
+                <div className="text-xs text-slate-500">Live Price &amp; Perf</div>
                 <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
                   PKR {selectedStock.price.toFixed(2)}
+                </div>
+                <div className="text-[11px] font-mono tabular-nums mt-0.5 flex items-center gap-1.5">
+                  <span
+                    className={
+                      selectedStock.changePct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }
+                  >
+                    1D {selectedStock.changePct >= 0 ? '+' : ''}
+                    {selectedStock.changePct.toFixed(2)}%
+                  </span>
+                  {selectedStock.oneYearChangePct !== undefined && (
+                    <span
+                      className={
+                        selectedStock.oneYearChangePct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }
+                    >
+                      · 1Y {selectedStock.oneYearChangePct >= 0 ? '+' : ''}
+                      {selectedStock.oneYearChangePct.toFixed(1)}%
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">

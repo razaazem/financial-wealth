@@ -147,6 +147,7 @@ function AppShell() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const revaluedNavKeysRef = useRef<Set<string>>(new Set());
   const stagedDivKeysRef = useRef<Set<string>>(new Set());
+  const manualNavOverrideIdsRef = useRef<Set<string>>(new Set());
 
   const universeMap = useMemo(
     () => Object.fromEntries(kmi30Universe.map((s) => [s.symbol, s])),
@@ -195,6 +196,7 @@ function AppShell() {
       }
       stagedDivKeysRef.current.clear();
       revaluedNavKeysRef.current.clear();
+      manualNavOverrideIdsRef.current.clear();
 
       setUser(nextUser);
       setAuthReady(true);
@@ -296,13 +298,43 @@ function AppShell() {
     syncMarketData(false);
   }, [syncMarketData]);
 
+  const lookupPsxSymbol = useCallback(async (rawSymbol: string): Promise<Kmi30Stock | null> => {
+    const clean = rawSymbol.trim().toUpperCase();
+    if (!/^[A-Z0-9-]{1,12}$/.test(clean)) return null;
+    try {
+      const res = await fetch(`/api/market/quote/${encodeURIComponent(clean)}`);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { stock?: Kmi30Stock };
+      if (!data.stock) return null;
+      const liveStock = data.stock;
+      setKmi30Universe((prev) => {
+        const idx = prev.findIndex((s) => s.symbol === liveStock.symbol);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = liveStock;
+          return next;
+        }
+        return [liveStock, ...prev];
+      });
+      return liveStock;
+    } catch {
+      return null;
+    }
+  }, []);
+
   // Automatic Mutual Fund & Pension (VPS) NAV revaluation
   useEffect(() => {
     if (cloudLoading || funds.length === 0 || mufapNavs.length === 0) return;
-    const { nextFunds, updatedFunds } = revalueFundsWithMufapNavs(funds, mufapNavs);
+    const eligibleFunds = funds.filter((f) => !manualNavOverrideIdsRef.current.has(f.id));
+    if (eligibleFunds.length === 0) return;
+    const { nextFunds: revaluedSubset, updatedFunds } = revalueFundsWithMufapNavs(
+      eligibleFunds,
+      mufapNavs,
+    );
     if (updatedFunds.length === 0) return;
 
-    setFunds(nextFunds);
+    const revaluedById = new Map(revaluedSubset.map((f) => [f.id, f]));
+    setFunds((prev) => prev.map((f) => revaluedById.get(f.id) ?? f));
     if (user) {
       for (const updated of updatedFunds) {
         const key = `${user.uid}:${updated.id}:${updated.nav}`;
@@ -725,8 +757,24 @@ function AppShell() {
     showToast(`Added ${newFund.fundName}.`);
   }
 
+  async function handleUpdateFund(updated: FundAccount, preserveManualNav = false) {
+    const withPortfolio: FundAccount = {
+      ...updated,
+      portfolioId: updated.portfolioId || currentPortfolioId,
+    };
+    if (preserveManualNav) {
+      manualNavOverrideIdsRef.current.add(withPortfolio.id);
+    } else {
+      manualNavOverrideIdsRef.current.delete(withPortfolio.id);
+    }
+    if (user) await upsertCloudFund(user.uid, withPortfolio, false);
+    setFunds((prev) => prev.map((f) => (f.id === withPortfolio.id ? withPortfolio : f)));
+    showToast(`Saved ${withPortfolio.fundName} changes.`);
+  }
+
   async function handleDeleteFund(id: string) {
     if (user) await deleteCloudFund(user.uid, id);
+    manualNavOverrideIdsRef.current.delete(id);
     setFunds((prev) => prev.filter((f) => f.id !== id));
     showToast('Removed mutual fund / VPS account.');
   }
@@ -1237,6 +1285,7 @@ function AppShell() {
             trades={activeTrades}
             kmi30Universe={kmi30Universe}
             universeMap={universeMap}
+            onLookupPsxSymbol={lookupPsxSymbol}
             onExecuteTrade={handleExecuteStockTrade}
             onUpdateHolding={handleUpdateHolding}
             onDeleteHolding={handleDeleteHolding}
@@ -1294,14 +1343,17 @@ function AppShell() {
             funds={activeFunds}
             mufapNavs={mufapNavs}
             mufapSource={marketStatus.mufapSource}
+            lastSyncedAt={marketStatus.lastSyncedAt}
             syncing={syncingMarket}
             holdings={activeHoldings}
             universeMap={universeMap}
             onSyncMufap={async () => {
+              manualNavOverrideIdsRef.current.clear();
               await syncMarketData(true);
-              showToast('Synced MUFAP NAVs and auto-revalued mutual & pension accounts.');
+              showToast('Synced live MUFAP NAVs and auto-revalued mutual & pension accounts.');
             }}
             onAddFund={handleAddFund}
+            onUpdateFund={handleUpdateFund}
             onDeleteFund={handleDeleteFund}
             onOpenSnapModal={() => setSnapModalOpen(true)}
           />

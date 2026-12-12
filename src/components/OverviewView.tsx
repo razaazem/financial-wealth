@@ -579,6 +579,7 @@ export function OverviewView({
                   </tr>
                 ) : (
                   sortedHoldings.map((h) => {
+                    const quote = universeMap[h.symbol];
                     const weight =
                       summary.psxMarketValue > 0
                         ? (h.marketValue / summary.psxMarketValue) * 100
@@ -594,8 +595,24 @@ export function OverviewView({
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">
                           {h.shares.toLocaleString()}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {h.livePrice.toFixed(2)}
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          <div>{h.livePrice.toFixed(2)}</div>
+                          {quote && (
+                            <div
+                              className={`text-[11px] ${
+                                quote.changePct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                              }`}
+                            >
+                              {quote.changePct >= 0 ? '+' : ''}
+                              {quote.changePct.toFixed(2)}%
+                              {quote.oneYearChangePct !== undefined && (
+                                <span className="ml-1">
+                                  · 1Y {quote.oneYearChangePct >= 0 ? '+' : ''}
+                                  {quote.oneYearChangePct.toFixed(0)}%
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
                           {formatPkr(h.marketValue)}

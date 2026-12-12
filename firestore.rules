@@ -240,7 +240,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (!('portfolioId' in existing()) || incoming().portfolioId == existing().portfolioId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'portfolioId', 'shares', 'avgCost', 'currentPrice', 'sector', 'shariahCategory', 'isKmi30', 'source', 'updatedAt'
+            'portfolioId', 'name', 'shares', 'avgCost', 'currentPrice', 'sector', 'shariahCategory', 'isKmi30', 'source', 'updatedAt'
           ]);
         allow delete: if isVerified() && isOwner(userId) && isValidId(holdingId) && existing().ownerId == request.auth.uid;
       }

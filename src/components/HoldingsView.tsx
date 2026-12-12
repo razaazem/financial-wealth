@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -33,6 +33,7 @@ interface HoldingsViewProps {
   trades: TradeTransaction[];
   kmi30Universe: Kmi30Stock[];
   universeMap: Record<string, Kmi30Stock>;
+  onLookupPsxSymbol?: (symbol: string) => Promise<Kmi30Stock | null>;
   onExecuteTrade: (payload: StockTradeSubmitPayload) => Promise<{ ok: boolean; error?: string }>;
   onUpdateHolding: (holding: PsxHolding) => Promise<void>;
   onDeleteHolding: (holdingId: string) => Promise<void>;
@@ -46,6 +47,7 @@ export function HoldingsView({
   trades,
   kmi30Universe,
   universeMap,
+  onLookupPsxSymbol,
   onExecuteTrade,
   onUpdateHolding,
   onDeleteHolding,
@@ -66,14 +68,47 @@ export function HoldingsView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const editPanelRef = useRef<HTMLDivElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState<string>(SHARIAH_CATEGORIES[0]);
   const [editShares, setEditShares] = useState('');
   const [editAvgCost, setEditAvgCost] = useState('');
+  const [editCurrentPrice, setEditCurrentPrice] = useState('');
+  const [editErrorMsg, setEditErrorMsg] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [lookingUpSymbol, setLookingUpSymbol] = useState(false);
 
   const distinctCount = new Set(holdings.map((h) => h.symbol)).size;
   const cleanSymbol = symbol.trim().toUpperCase();
   const selectedUniverseStock = universeMap[cleanSymbol];
   const heldTarget = holdings.find((h) => h.symbol.toUpperCase() === cleanSymbol);
+
+  useEffect(() => {
+    if (!onLookupPsxSymbol || cleanSymbol.length < 2) return;
+    // Fetch live full company quote from DPS PSX when symbol is typed and either unknown or synthesized without full company name
+    const needsCompanyLookup =
+      !selectedUniverseStock || selectedUniverseStock.isLivePsxDetected;
+    if (!needsCompanyLookup) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLookingUpSymbol(true);
+      const found = await onLookupPsxSymbol(cleanSymbol);
+      if (!cancelled) {
+        setLookingUpSymbol(false);
+        if (found && found.price > 0) {
+          setExecPrice(found.price.toFixed(2));
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [cleanSymbol, onLookupPsxSymbol, selectedUniverseStock?.symbol, selectedUniverseStock?.isLivePsxDetected]);
 
   function handleSymbolChange(nextRaw: string) {
     const upper = nextRaw.toUpperCase();
@@ -167,25 +202,74 @@ export function HoldingsView({
   }
 
   function startEdit(h: PsxHolding) {
+    setEditErrorMsg(null);
     setEditingId(h.id);
+    const quote = universeMap[h.symbol];
+    setEditName(h.name || quote?.name || h.symbol);
+    setEditCategory(h.shariahCategory || quote?.shariahCategory || SHARIAH_CATEGORIES[0]);
     setEditShares(String(h.shares));
     setEditAvgCost(String(h.avgCost));
+    setEditCurrentPrice(String(quote?.price ?? h.currentPrice));
+    setTimeout(() => {
+      editPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
   }
 
-  async function saveEdit(h: PsxHolding) {
+  async function saveEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingHolding) return;
+    setEditErrorMsg(null);
+
     const nextShares = Number(editShares);
     const nextCost = Number(editAvgCost);
-    if (!Number.isFinite(nextShares) || nextShares <= 0 || !Number.isFinite(nextCost) || nextCost < 0) {
-      setErrorMsg('Enter valid positive shares and average cost.');
+    const nextPrice = Number(editCurrentPrice);
+    if (!editName.trim()) {
+      setEditErrorMsg('Company name is required.');
       return;
     }
-    await onUpdateHolding({
-      ...h,
-      shares: nextShares,
-      avgCost: nextCost,
-    });
-    setEditingId(null);
+    if (!Number.isFinite(nextShares) || nextShares <= 0) {
+      setEditErrorMsg('Shares must be greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(nextCost) || nextCost < 0) {
+      setEditErrorMsg('Average cost cannot be negative.');
+      return;
+    }
+    if (!Number.isFinite(nextPrice) || nextPrice < 0) {
+      setEditErrorMsg('Current price cannot be negative.');
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      await onUpdateHolding({
+        ...editingHolding,
+        name: editName.trim(),
+        shariahCategory: editCategory.trim() || 'Other Shariah',
+        shares: nextShares,
+        avgCost: Number(nextCost.toFixed(2)),
+        currentPrice: Number(nextPrice.toFixed(2)),
+      });
+      setEditingId(null);
+    } catch (err) {
+      setEditErrorMsg(err instanceof Error ? err.message : 'Unable to save stock holding changes.');
+    } finally {
+      setSavingEdit(false);
+    }
   }
+
+  const editingHolding = useMemo(
+    () => (editingId ? holdings.find((h) => h.id === editingId) ?? null : null),
+    [editingId, holdings],
+  );
+
+  const editCategoryOptions = useMemo(() => {
+    const base = [...SHARIAH_CATEGORIES, 'Commercial Banks', 'Other Shariah'];
+    if (editCategory && !base.includes(editCategory)) {
+      return [editCategory, ...base];
+    }
+    return base;
+  }, [editCategory]);
 
   const parsedSharesNum = Number(shares) || 0;
   const parsedPriceNum = Number(execPrice) || 0;
@@ -343,7 +427,7 @@ export function HoldingsView({
                 id="trade-price"
                 type="number"
                 min="0.01"
-                step="0.01"
+                step="any"
                 placeholder={selectedUniverseStock ? String(selectedUniverseStock.price) : '215.00'}
                 value={execPrice}
                 onChange={(e) => setExecPrice(e.target.value)}
@@ -480,6 +564,66 @@ export function HoldingsView({
               )}
             </div>
           </div>
+
+          {/* Live PSX Symbol Detection & 1D / 1Y Performance Bar */}
+          {cleanSymbol.length >= 2 && (
+            <div
+              data-testid="live-symbol-detection-bar"
+              className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              {selectedUniverseStock ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-semibold text-slate-900">
+                      {selectedUniverseStock.symbol} — {selectedUniverseStock.name}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
+                      {selectedUniverseStock.shariahScreening.compliantStatus}
+                    </span>
+                    <span className="text-slate-500">
+                      {selectedUniverseStock.shariahCategory}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                    <span className="font-semibold text-slate-900">
+                      PKR {selectedUniverseStock.price.toFixed(2)}
+                    </span>
+                    <span
+                      className={
+                        selectedUniverseStock.changePct >= 0 ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'
+                      }
+                    >
+                      1D: {selectedUniverseStock.changePct >= 0 ? '+' : ''}
+                      {selectedUniverseStock.changePct.toFixed(2)}%
+                    </span>
+                    {selectedUniverseStock.oneYearChangePct !== undefined && (
+                      <span
+                        className={
+                          selectedUniverseStock.oneYearChangePct >= 0
+                            ? 'text-emerald-700 font-medium'
+                            : 'text-red-700 font-medium'
+                        }
+                      >
+                        1Y: {selectedUniverseStock.oneYearChangePct >= 0 ? '+' : ''}
+                        {selectedUniverseStock.oneYearChangePct.toFixed(1)}%
+                      </span>
+                    )}
+                    {selectedUniverseStock.ratios.peRatio > 0 && (
+                      <span className="text-slate-600">
+                        P/E {selectedUniverseStock.ratios.peRatio.toFixed(1)}x
+                      </span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <span className="text-slate-600">
+                  {lookingUpSymbol
+                    ? `Detecting ${cleanSymbol} live on dps.psx.com.pk...`
+                    : `Custom PSX symbol "${cleanSymbol}" — enter live price above or select from ${kmi30Universe.length} listed PSX tickers.`}
+                </span>
+              )}
+            </div>
+          )}
         </form>
 
         {errorMsg && (
@@ -506,6 +650,168 @@ export function HoldingsView({
             <span>Total Equity Value: {formatPkr(totalValue)}</span>
           </div>
         </div>
+
+        {editingHolding && (
+          <div
+            ref={editPanelRef}
+            data-testid="edit-holding-panel"
+            className="p-5 bg-emerald-50/60 border-b border-emerald-200 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Edit Stock Position — {editingHolding.symbol}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Adjust shares, average buy cost, company name, or Shariah sector category.
+                </p>
+              </div>
+              {universeMap[editingHolding.symbol] && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditCurrentPrice(universeMap[editingHolding.symbol].price.toFixed(2))
+                  }
+                  className="text-xs font-medium text-emerald-800 bg-white border border-emerald-200 px-3 py-1.5 rounded-lg hover:bg-emerald-50"
+                >
+                  Use Live PSX Price (PKR {universeMap[editingHolding.symbol].price.toFixed(2)})
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={saveEdit}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
+            >
+              <div className="lg:col-span-2">
+                <label htmlFor="edit-holding-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Company Name
+                </label>
+                <input
+                  id="edit-holding-name"
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-holding-category" className="block text-xs font-medium text-slate-700 mb-1">
+                  Shariah Category
+                </label>
+                <select
+                  id="edit-holding-category"
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  {editCategoryOptions.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="edit-holding-shares" className="block text-xs font-medium text-slate-700 mb-1">
+                  Shares
+                </label>
+                <input
+                  id="edit-holding-shares"
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  aria-label={`Edit shares for ${editingHolding.symbol}`}
+                  value={editShares}
+                  onChange={(e) => setEditShares(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-holding-avgcost" className="block text-xs font-medium text-slate-700 mb-1">
+                  Avg Cost (PKR)
+                </label>
+                <input
+                  id="edit-holding-avgcost"
+                  type="number"
+                  step="any"
+                  min="0"
+                  aria-label={`Edit avg cost for ${editingHolding.symbol}`}
+                  value={editAvgCost}
+                  onChange={(e) => setEditAvgCost(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-holding-price" className="block text-xs font-medium text-slate-700 mb-1">
+                  Price Override (PKR)
+                </label>
+                <input
+                  id="edit-holding-price"
+                  type="number"
+                  step="any"
+                  min="0"
+                  aria-label={`Edit price for ${editingHolding.symbol}`}
+                  value={editCurrentPrice}
+                  onChange={(e) => setEditCurrentPrice(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="text-xs font-mono tabular-nums text-slate-700 flex flex-wrap items-center gap-4">
+                  <span>
+                    Updated Cost Basis:{' '}
+                    <strong className="text-slate-900">
+                      {formatPkr((Number(editShares) || 0) * (Number(editAvgCost) || 0))}
+                    </strong>
+                  </span>
+                  <span>
+                    Est. Market Value:{' '}
+                    <strong className="text-slate-900">
+                      {formatPkr(
+                        (Number(editShares) || 0) *
+                          (universeMap[editingHolding.symbol]?.price ??
+                            (Number(editCurrentPrice) || 0)),
+                      )}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(null);
+                      setEditErrorMsg(null);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    data-testid="save-holding-edit-btn"
+                    className="px-4 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-50"
+                  >
+                    {savingEdit ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {editErrorMsg && (
+              <p role="alert" className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {editErrorMsg}
+              </p>
+            )}
+          </div>
+        )}
 
         {holdings.length === 0 ? (
           <div className="p-10 text-center space-y-3">
@@ -547,42 +853,48 @@ export function HoldingsView({
                   const isEditing = editingId === h.id;
 
                   return (
-                    <tr key={h.id} className="hover:bg-slate-50 transition-colors">
+                    <tr
+                      key={h.id}
+                      className={`transition-colors ${isEditing ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}
+                    >
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{h.symbol}</div>
                         <div className="text-xs text-slate-500 truncate max-w-[180px]">
-                          {h.name} · {h.isKmi30 ? 'KMI-30' : 'Screened'}
+                          {quote?.name || h.name} ·{' '}
+                          {quote?.shariahScreening.compliantStatus || (h.isKmi30 ? 'KMI-30' : 'PSX Listed')}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">{h.shariahCategory}</td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            aria-label={`Edit shares for ${h.symbol}`}
-                            value={editShares}
-                            onChange={(e) => setEditShares(e.target.value)}
-                            className="w-24 px-2 py-1 text-right border border-slate-300 rounded text-xs"
-                          />
-                        ) : (
-                          h.shares.toLocaleString()
-                        )}
+                        {h.shares.toLocaleString()}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            aria-label={`Edit avg cost for ${h.symbol}`}
-                            value={editAvgCost}
-                            onChange={(e) => setEditAvgCost(e.target.value)}
-                            className="w-24 px-2 py-1 text-right border border-slate-300 rounded text-xs"
-                          />
-                        ) : (
-                          h.avgCost.toFixed(2)
-                        )}
+                        {h.avgCost.toFixed(2)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
-                        {livePrice.toFixed(2)}
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
+                        <div>{livePrice.toFixed(2)}</div>
+                        {quote && (
+                          <div className="text-[11px] font-normal flex items-center justify-end gap-1.5">
+                            <span
+                              className={
+                                quote.changePct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                              }
+                            >
+                              {quote.changePct >= 0 ? '+' : ''}
+                              {quote.changePct.toFixed(2)}%
+                            </span>
+                            {quote.oneYearChangePct !== undefined && (
+                              <span
+                                className={
+                                  quote.oneYearChangePct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                }
+                              >
+                                (1Y {quote.oneYearChangePct >= 0 ? '+' : ''}
+                                {quote.oneYearChangePct.toFixed(0)}%)
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
                         {formatPkr(marketValue)}
@@ -597,62 +909,47 @@ export function HoldingsView({
                         {pnlPct.toFixed(1)}%)
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                        {quote ? `${quote.ratios.dividendYieldPct.toFixed(1)}%` : '—'}
+                        {quote && quote.ratios.dividendYieldPct > 0
+                          ? `${quote.ratios.dividendYieldPct.toFixed(1)}%`
+                          : '—'}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {isEditing ? (
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => saveEdit(h)}
-                              className="px-2.5 py-1 text-xs font-medium text-white bg-emerald-800 rounded hover:bg-emerald-900"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              aria-label={`Buy ${h.symbol}`}
-                              onClick={() => prefillRowTrade(h, 'BUY')}
-                              className="px-2 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
-                            >
-                              Buy
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Sell ${h.symbol}`}
-                              onClick={() => prefillRowTrade(h, 'SELL')}
-                              className="px-2 py-1 text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 mr-1"
-                            >
-                              Sell
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Edit ${h.symbol}`}
-                              onClick={() => startEdit(h)}
-                              className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100"
-                            >
-                              <Pencil className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Delete ${h.symbol}`}
-                              onClick={() => onDeleteHolding(h.id)}
-                              className="p-1.5 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
-                            >
-                              <Trash2 className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                          </div>
-                        )}
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`Buy ${h.symbol}`}
+                            onClick={() => prefillRowTrade(h, 'BUY')}
+                            className="px-2 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
+                          >
+                            Buy
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Sell ${h.symbol}`}
+                            onClick={() => prefillRowTrade(h, 'SELL')}
+                            className="px-2 py-1 text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100"
+                          >
+                            Sell
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Edit ${h.symbol}`}
+                            data-testid={`edit-holding-${h.symbol}`}
+                            onClick={() => startEdit(h)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 hover:text-slate-900"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${h.symbol}`}
+                            onClick={() => onDeleteHolding(h.id)}
+                            className="p-1.5 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

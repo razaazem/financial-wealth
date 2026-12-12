@@ -19,6 +19,17 @@ import type {
   SnapshotExtractionResponse,
 } from './src/types/portfolio.ts';
 
+import {
+  mapPsxSectorToShariahCategory,
+  parseBehtariFundMeta,
+  parseDpsPsxCompanyHtml,
+  parseDpsPsxScreenerHtml,
+  parseIslamicFundsNavHtml,
+  parsePqamclPricesHtml,
+  type ParsedMufapNavEntry,
+  type ParsedPsxScreenerQuote,
+} from './src/utils/liveMarketParsers.ts';
+
 const PORT = Number(process.env.PORT) || 3000;
 
 interface CachedMarketData {
@@ -66,18 +77,77 @@ function addDaysIso(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function deriveIndexMembership(listedIn: string): Kmi30Stock['indexMembership'] {
+  const tokens = listedIn.toUpperCase().split(/[,\s]+/).filter(Boolean);
+  if (tokens.includes('KMI30')) return 'KMI_30';
+  if (tokens.includes('KMIALLSHR') && tokens.includes('KSE100')) return 'KSE_100_SHARIAH';
+  if (tokens.includes('KMIALLSHR')) return 'KMI_ALL_SHARE';
+  return 'PSX_ALL_SHARE';
+}
+
+function buildSynthesizedLiveStock(q: ParsedPsxScreenerQuote): Kmi30Stock {
+  const indexMembership = deriveIndexMembership(q.listedIn);
+  const isShariah = indexMembership !== 'PSX_ALL_SHARE';
+  const shariahCategory = mapPsxSectorToShariahCategory(q.sectorName, q.sectorCode, isShariah);
+  const changeAbs = Number(((q.price * q.changePct) / 100).toFixed(2));
+  const peRatio = q.peRatio ?? 0;
+  const eps = peRatio > 0 ? Number((q.price / peRatio).toFixed(2)) : 0;
+  const dividendYieldPct = q.dividendYieldPct ?? 0;
+  const marketCapBln = q.marketCapBln ?? 0;
+  const lastDps =
+    dividendYieldPct > 0 ? Number(((q.price * dividendYieldPct) / 100).toFixed(2)) : 0;
+
+  const compliantStatus =
+    indexMembership === 'KMI_30'
+      ? 'KMI-30 Compliant'
+      : indexMembership === 'KSE_100_SHARIAH'
+        ? 'KSE-100 Shariah'
+        : indexMembership === 'KMI_ALL_SHARE'
+          ? 'KMI All-Share'
+          : 'PSX Listed';
+
+  return {
+    symbol: q.symbol,
+    name: `${q.symbol} (${q.sectorName})`,
+    sector: q.sectorName,
+    shariahCategory,
+    indexMembership,
+    psxIndexWeightPct: Number(Math.min(5, Math.max(0.01, marketCapBln * 0.015)).toFixed(2)),
+    price: q.price,
+    change: changeAbs,
+    changePct: q.changePct,
+    oneYearChangePct: q.oneYearChangePct ?? undefined,
+    volume: q.volume,
+    high52w: Number((q.price * 1.15).toFixed(2)),
+    low52w: Number((q.price * 0.85).toFixed(2)),
+    lastDps,
+    nextExDate: 'N/A',
+    isLivePsxDetected: true,
+    ratios: {
+      peRatio,
+      eps,
+      pbRatio: 1.0,
+      roePct: 0,
+      roaPct: 0,
+      dividendYieldPct,
+      payoutRatioPct: 0,
+      debtToEquity: 0,
+      currentRatio: 1.0,
+      marketCapBln,
+    },
+    shariahScreening: {
+      debtToAssetsPct: isShariah ? 18.0 : 0,
+      nonCompliantInvPct: isShariah ? 5.0 : 0,
+      nonCompliantIncomePct: isShariah ? 1.5 : 0,
+      illiquidAssetsPct: isShariah ? 45.0 : 0,
+      charityPurificationPct: isShariah ? 1.5 : 0,
+      compliantStatus,
+    },
+  };
+}
+
 async function syncPsxLiveQuotes(): Promise<{
-  quotesMap: Map<
-    string,
-    {
-      price: number;
-      changePct: number;
-      peRatio: number | null;
-      dividendYieldPct: number | null;
-      marketCapBln: number | null;
-      volume: number;
-    }
-  >;
+  quotesMap: Map<string, ParsedPsxScreenerQuote>;
   indices: PsxIndexQuote[];
   kmi30Points: number;
   kmi30ChangePct: number;
@@ -85,64 +155,29 @@ async function syncPsxLiveQuotes(): Promise<{
   kse100ChangePct: number;
   isLive: boolean;
 }> {
-  const quotesMap = new Map<
-    string,
-    {
-      price: number;
-      changePct: number;
-      peRatio: number | null;
-      dividendYieldPct: number | null;
-      marketCapBln: number | null;
-      volume: number;
-    }
-  >();
+  const quotesMap = new Map<string, ParsedPsxScreenerQuote>();
   const indexMap = new Map<PsxIndexCode, PsxIndexQuote>(
     DEFAULT_PSX_INDICES.map((item) => [item.code, { ...item }]),
   );
   let isLive = false;
 
-  try {
-    const html = await fetchWithTimeout('https://dps.psx.com.pk/screener', 7000);
-    const $ = cheerio.load(html);
-    $('table tbody tr').each((_, row) => {
-      const cells = $(row).find('td');
-      if (cells.length >= 11) {
-        const symbol = $(cells[0]).text().trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
-        const marketCapRaw = parseNumber($(cells[3]).attr('data-order') || $(cells[3]).text());
-        const current = parseNumber($(cells[4]).attr('data-order') || $(cells[4]).text());
-        const changePct = parseNumber($(cells[5]).attr('data-order') || $(cells[5]).text()) ?? 0;
-        const peRatio = parseNumber($(cells[7]).attr('data-order') || $(cells[7]).text());
-        const dividendYieldPct = parseNumber($(cells[8]).attr('data-order') || $(cells[8]).text());
-        const volume = parseNumber($(cells[10]).attr('data-order') || $(cells[10]).text()) ?? 0;
+  const [screenerResult, indicesResult] = await Promise.allSettled([
+    fetchWithTimeout('https://dps.psx.com.pk/screener', 8500),
+    fetchWithTimeout('https://dps.psx.com.pk/indices', 6000),
+  ]);
 
-        if (symbol && current !== null && current > 0) {
-          quotesMap.set(symbol, {
-            price: Number(current.toFixed(2)),
-            changePct: Number(changePct.toFixed(2)),
-            peRatio: peRatio !== null && peRatio > 0 ? Number(peRatio.toFixed(2)) : null,
-            dividendYieldPct:
-              dividendYieldPct !== null && dividendYieldPct >= 0
-                ? Number(dividendYieldPct.toFixed(2))
-                : null,
-            marketCapBln:
-              marketCapRaw !== null && marketCapRaw > 0
-                ? Number((marketCapRaw / 1_000_000_000).toFixed(1))
-                : null,
-            volume: Math.round(volume),
-          });
-        }
-      }
-    });
+  if (screenerResult.status === 'fulfilled') {
+    const parsedQuotes = parseDpsPsxScreenerHtml(screenerResult.value);
+    for (const q of parsedQuotes) {
+      quotesMap.set(q.symbol, q);
+    }
     if (quotesMap.size > 5) {
       isLive = true;
     }
-  } catch {
-    // Graceful fallback when upstream DPS PSX is unreachable
   }
 
-  try {
-    const idxHtml = await fetchWithTimeout('https://dps.psx.com.pk/indices', 5000);
-    const $ = cheerio.load(idxHtml);
+  if (indicesResult.status === 'fulfilled') {
+    const $ = cheerio.load(indicesResult.value);
     $('table tbody tr').each((_, row) => {
       const cells = $(row).find('td');
       if (cells.length >= 6) {
@@ -177,8 +212,6 @@ async function syncPsxLiveQuotes(): Promise<{
         }
       }
     });
-  } catch {
-    // Keep reference index snapshot
   }
 
   const indices = Array.from(indexMap.values());
@@ -196,86 +229,233 @@ async function syncPsxLiveQuotes(): Promise<{
   };
 }
 
+interface BehtariFundMapping {
+  fundCode: string;
+  slug: string;
+  provider: MufapFundNav['provider'];
+  category: string;
+}
+
+const BEHTARI_FUND_SLUGS: BehtariFundMapping[] = [
+  { fundCode: 'PQIIF', slug: 'pak-qatar-income-plan', provider: 'PQFT', category: 'Shariah Compliant Income' },
+  { fundCode: 'PQICF', slug: 'pak-qatar-cash-plan', provider: 'PQFT', category: 'Shariah Compliant Money Market' },
+  { fundCode: 'MICF', slug: 'mahaana-islamic-cash-fund', provider: 'MAHAANA', category: 'Shariah Compliant Money Market' },
+  { fundCode: 'MIIETF', slug: 'mahaana-islamic-index-exchange-traded-fund', provider: 'MAHAANA', category: 'Shariah Index ETF' },
+  { fundCode: 'MAHAANA_VPS_MM', slug: 'mahaana-igi-islamic-retirement-fund-money-market-sub-fund', provider: 'MAHAANA', category: 'VPS Shariah Money Market' },
+  { fundCode: 'MAHAANA_VPS_EQ', slug: 'mahaana-igi-islamic-retirement-fund-equity-sub-fund', provider: 'MAHAANA', category: 'VPS Shariah Equity' },
+  { fundCode: 'MAHAANA_VPS_DT', slug: 'mahaana-igi-islamic-retirement-fund-debt-sub-fund', provider: 'MAHAANA', category: 'VPS Shariah Debt' },
+  { fundCode: 'MIF', slug: 'al-meezan-meezan-islamic-fund', provider: 'OTHER', category: 'Shariah Compliant Equity' },
+  { fundCode: 'MCF', slug: 'meezan-cash-fund', provider: 'OTHER', category: 'Shariah Compliant Money Market' },
+  { fundCode: 'NBP_ISF', slug: 'nbp-islamic-stock-fund', provider: 'OTHER', category: 'Shariah Compliant Equity' },
+  { fundCode: 'MTPF_MM', slug: 'meezan-tahaffuz-pension-fund-money-market-sub-fund', provider: 'OTHER', category: 'VPS Shariah Money Market' },
+  { fundCode: 'MTPF_EQ', slug: 'meezan-tahaffuz-pension-fund-equity-sub-fund', provider: 'OTHER', category: 'VPS Shariah Equity' },
+  { fundCode: 'MTPF_DT', slug: 'meezan-tahaffuz-pension-fund-debt-sub-fund', provider: 'OTHER', category: 'VPS Shariah Debt' },
+  { fundCode: 'NBP_IPF_MM', slug: 'nbp-islamic-pension-fund-money-market-sub-fund', provider: 'OTHER', category: 'VPS Shariah Money Market' },
+  { fundCode: 'PKISF', slug: 'pak-qatar-islamic-stock-fund', provider: 'PQFT', category: 'Shariah Compliant Equity' },
+  { fundCode: 'PQDDP', slug: 'pak-qatar-daily-dividend-plan', provider: 'PQFT', category: 'Shariah Compliant Money Market' },
+  { fundCode: 'PQIPF_MM', slug: 'pak-qatar-islamic-pension-fund-money-market-sub-fund', provider: 'PQFT', category: 'VPS Shariah Money Market' },
+  { fundCode: 'PQIPF_EQ', slug: 'pak-qatar-islamic-pension-fund-equity-sub-fund', provider: 'PQFT', category: 'VPS Shariah Equity' },
+];
+
+function inferProviderFromName(name: string): MufapFundNav['provider'] {
+  const lower = name.toLowerCase();
+  if (lower.includes('pak-qatar') || lower.includes('pak qatar') || lower.includes('pqft')) {
+    return 'PQFT';
+  }
+  if (lower.includes('mahaana')) return 'MAHAANA';
+  return 'OTHER';
+}
+
+function matchEntryToFundCode(entry: ParsedMufapNavEntry): string | null {
+  const lower = entry.fundName.toLowerCase();
+  if (lower.includes('pak-qatar') || lower.includes('pak qatar')) {
+    if (lower.includes('pension') && lower.includes('money market')) return 'PQIPF_MM';
+    if (lower.includes('pension') && lower.includes('equity')) return 'PQIPF_EQ';
+    if (lower.includes('daily dividend')) return 'PQDDP';
+    if (lower.includes('stock')) return 'PKISF';
+    if (lower.includes('income')) return 'PQIIF';
+    if (lower.includes('cash')) return 'PQICF';
+  }
+  if (lower.includes('mahaana')) {
+    if (lower.includes('etf') || lower.includes('index')) return 'MIIETF';
+    if (lower.includes('cash') || lower.includes('save')) return 'MICF';
+    if (lower.includes('money market')) return 'MAHAANA_VPS_MM';
+    if (lower.includes('equity')) return 'MAHAANA_VPS_EQ';
+    if (lower.includes('debt')) return 'MAHAANA_VPS_DT';
+  }
+  if (lower.includes('meezan')) {
+    if (lower.includes('islamic fund')) return 'MIF';
+    if (lower.includes('cash fund')) return 'MCF';
+    if (lower.includes('tahaffuz') && lower.includes('money market')) return 'MTPF_MM';
+    if (lower.includes('tahaffuz') && lower.includes('equity')) return 'MTPF_EQ';
+    if (lower.includes('tahaffuz') && lower.includes('debt')) return 'MTPF_DT';
+  }
+  if (lower.includes('nbp') && lower.includes('islamic')) {
+    if (lower.includes('stock fund')) return 'NBP_ISF';
+    if (lower.includes('pension') && lower.includes('money market')) return 'NBP_IPF_MM';
+  }
+  return null;
+}
+
+function makeShortFundCode(name: string, idx: number): string {
+  const words = name
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 0);
+  const acronym = words
+    .slice(0, 5)
+    .map((w) => w[0].toUpperCase())
+    .join('');
+  return `${acronym || 'MF'}_${idx}`;
+}
+
 async function syncMufapLiveNavs(): Promise<{
-  navMap: Map<string, { nav: number; ytdReturnPct: number; validityDate: string }>;
+  navMap: Map<string, { nav: number; ytdReturnPct: number; oneYearReturnPct: number | null; validityDate: string }>;
+  extraLiveFunds: MufapFundNav[];
   isLive: boolean;
 }> {
-  const navMap = new Map<string, { nav: number; ytdReturnPct: number; validityDate: string }>();
+  const navMap = new Map<
+    string,
+    { nav: number; ytdReturnPct: number; oneYearReturnPct: number | null; validityDate: string }
+  >();
   let isLive = false;
 
-  const tabs = [
-    'https://www.mufap.com.pk/nav_returns_performance.php?tab=01',
-    'https://www.mufap.com.pk/nav_returns_performance.php?tab=04',
-  ];
+  const upsertNavCandidate = (
+    fundCode: string,
+    nav: number,
+    validityDate: string,
+    oneYearReturnPct: number | null,
+    ytdReturnPct?: number,
+  ) => {
+    if (!Number.isFinite(nav) || nav <= 0) return;
+    isLive = true;
+    const prev = navMap.get(fundCode);
+    const shouldReplace =
+      !prev ||
+      validityDate > prev.validityDate ||
+      (validityDate === prev.validityDate && oneYearReturnPct !== null && prev.oneYearReturnPct === null);
 
-  for (const url of tabs) {
-    try {
-      const html = await fetchWithTimeout(url, 6000);
-      const $ = cheerio.load(html);
-      $('table tbody tr').each((_, row) => {
-        const cells = $(row).find('td');
-        if (cells.length >= 6) {
-          const fundNameText = $(cells[0]).text().trim().toLowerCase();
-          const nav = parseNumber($(cells[3]).text());
-          const validityDate = $(cells[4]).text().trim();
-          const ytd = parseNumber($(cells[5]).text()) ?? 0;
-
-          if (nav === null || nav <= 0) return;
-
-          if (fundNameText.includes('pak-qatar') && fundNameText.includes('income')) {
-            navMap.set('PQIIF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('pak-qatar') && fundNameText.includes('cash')) {
-            navMap.set('PQICF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('mahaana') && fundNameText.includes('cash')) {
-            navMap.set('MICF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('mahaana') && fundNameText.includes('etf')) {
-            navMap.set('MIIETF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('mahaana') && fundNameText.includes('money market')) {
-            navMap.set('MAHAANA_VPS_MM', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('mahaana') && fundNameText.includes('equity')) {
-            navMap.set('MAHAANA_VPS_EQ', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('meezan islamic fund')) {
-            navMap.set('MIF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('meezan cash fund')) {
-            navMap.set('MCF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (fundNameText.includes('nbp islamic stock fund')) {
-            navMap.set('NBP_ISF', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (
-            fundNameText.includes('meezan tahaffuz pension') &&
-            fundNameText.includes('money market')
-          ) {
-            navMap.set('MTPF_MM', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (
-            fundNameText.includes('meezan tahaffuz pension') &&
-            fundNameText.includes('equity')
-          ) {
-            navMap.set('MTPF_EQ', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          } else if (
-            fundNameText.includes('nbp islamic pension') &&
-            fundNameText.includes('money market')
-          ) {
-            navMap.set('NBP_IPF_MM', { nav, ytdReturnPct: ytd, validityDate });
-            isLive = true;
-          }
-        }
+    if (shouldReplace) {
+      navMap.set(fundCode, {
+        nav: Number(nav.toFixed(4)),
+        ytdReturnPct:
+          ytdReturnPct ?? oneYearReturnPct ?? prev?.ytdReturnPct ?? 0,
+        oneYearReturnPct: oneYearReturnPct ?? prev?.oneYearReturnPct ?? null,
+        validityDate: validityDate || prev?.validityDate || new Date().toISOString().slice(0, 10),
       });
-    } catch {
-      // Fallback to MUFAP reference NAVs
+    } else if (prev && prev.oneYearReturnPct === null && oneYearReturnPct !== null) {
+      navMap.set(fundCode, {
+        ...prev,
+        oneYearReturnPct,
+        ytdReturnPct: prev.ytdReturnPct !== 0 ? prev.ytdReturnPct : oneYearReturnPct,
+      });
+    }
+  };
+
+  // Parallel live fetches: Behtari MUFAP mirrors (with exact date & 1Y return), PQAMCL official prices, IslamicFunds.pk MUFAP table
+  const behtariPromise = Promise.allSettled(
+    BEHTARI_FUND_SLUGS.map(async (item) => {
+      const html = await fetchWithTimeout(`https://behtari.com/mutual-funds/${item.slug}`, 6000);
+      const parsed = parseBehtariFundMeta(html);
+      return { item, parsed };
+    }),
+  );
+
+  const pqamclPromise = fetchWithTimeout('https://www.pqamcl.com/new-funds-prices/', 6500).catch(
+    () => null,
+  );
+  const islamicFundsPromise = fetchWithTimeout('https://islamicfunds.pk/nav', 6500).catch(
+    () => null,
+  );
+
+  const [behtariResults, pqamclHtml, islamicFundsHtml] = await Promise.all([
+    behtariPromise,
+    pqamclPromise,
+    islamicFundsPromise,
+  ]);
+
+  const extraFundMap = new Map<string, MufapFundNav>();
+  const referenceCodes = new Set(MUFAP_REFERENCE_FUNDS.map((f) => f.fundCode));
+
+  for (const res of behtariResults) {
+    if (res.status !== 'fulfilled' || !res.value.parsed) continue;
+    const { item, parsed } = res.value;
+    upsertNavCandidate(
+      item.fundCode,
+      parsed.nav,
+      parsed.validityDate,
+      parsed.oneYearReturnPct,
+      parsed.oneYearReturnPct ?? 0,
+    );
+    if (!referenceCodes.has(item.fundCode)) {
+      extraFundMap.set(item.fundCode, {
+        fundCode: item.fundCode,
+        fundName: parsed.fundName,
+        provider: item.provider,
+        category: item.category,
+        nav: parsed.nav,
+        ytdReturnPct: parsed.oneYearReturnPct ?? 0,
+        oneYearReturnPct: parsed.oneYearReturnPct ?? undefined,
+        validityDate: parsed.validityDate,
+        source: 'LIVE_MUFAP',
+      });
     }
   }
 
-  return { navMap, isLive };
+  if (pqamclHtml) {
+    const pqEntries = parsePqamclPricesHtml(pqamclHtml);
+    for (const entry of pqEntries) {
+      const matched = matchEntryToFundCode(entry);
+      if (matched) {
+        upsertNavCandidate(matched, entry.nav, entry.validityDate, entry.oneYearReturnPct);
+      }
+    }
+  }
+
+  let extraCounter = 1;
+  if (islamicFundsHtml) {
+    const ifEntries = parseIslamicFundsNavHtml(islamicFundsHtml);
+    for (const entry of ifEntries) {
+      const matched = matchEntryToFundCode(entry);
+      if (matched) {
+        upsertNavCandidate(matched, entry.nav, entry.validityDate, entry.oneYearReturnPct);
+        const existingExtra = extraFundMap.get(matched);
+        if (existingExtra && entry.validityDate >= existingExtra.validityDate) {
+          extraFundMap.set(matched, {
+            ...existingExtra,
+            nav: entry.nav,
+            validityDate: entry.validityDate,
+          });
+        }
+        continue;
+      }
+
+      const nameKey = entry.fundName.toLowerCase();
+      const alreadyTracked = Array.from(extraFundMap.values()).some(
+        (f) => f.fundName.toLowerCase() === nameKey,
+      );
+      if (!alreadyTracked) {
+        const code = makeShortFundCode(entry.fundName, extraCounter++);
+        extraFundMap.set(code, {
+          fundCode: code,
+          fundName: entry.fundName,
+          provider: inferProviderFromName(entry.fundName),
+          category: entry.category || 'Shariah Compliant Fund',
+          nav: entry.nav,
+          ytdReturnPct: 0,
+          validityDate: entry.validityDate,
+          source: 'LIVE_MUFAP',
+        });
+        isLive = true;
+      }
+    }
+  }
+
+  const extraLiveFunds = Array.from(extraFundMap.values()).sort((a, b) =>
+    a.fundName.localeCompare(b.fundName),
+  );
+
+  return { navMap, extraLiveFunds, isLive };
 }
 
 async function syncPsxDividendAnnouncements(
@@ -319,9 +499,8 @@ async function syncPsxDividendAnnouncements(
     // Fallback to upcoming dividend calendar below
   }
 
-  // Merge upcoming payout calendar from tracked PSX Shariah stocks
   for (const s of stocks) {
-    if (s.lastDps > 0 && s.nextExDate) {
+    if (s.lastDps > 0 && s.nextExDate && s.nextExDate !== 'N/A') {
       const key = `${s.symbol}:${s.nextExDate}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -347,7 +526,9 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
 
   const [psxRes, mufapRes] = await Promise.all([syncPsxLiveQuotes(), syncMufapLiveNavs()]);
 
+  const seenSymbols = new Set<string>();
   const mergedWithLiveCaps: Kmi30Stock[] = KMI30_UNIVERSE.map((stock) => {
+    seenSymbols.add(stock.symbol);
     const live = psxRes.quotesMap.get(stock.symbol);
     if (!live) return stock;
     const changeAbs = Number(((live.price * live.changePct) / 100).toFixed(2));
@@ -359,11 +540,14 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
       (live.price > 0 ? Number(((stock.lastDps / live.price) * 100).toFixed(2)) : stock.ratios.dividendYieldPct);
     const updatedEps =
       updatedPe > 0 ? Number((live.price / updatedPe).toFixed(2)) : stock.ratios.eps;
+    const indexMembership = live.listedIn ? deriveIndexMembership(live.listedIn) : stock.indexMembership;
     return {
       ...stock,
+      indexMembership,
       price: live.price,
       change: changeAbs,
       changePct: live.changePct,
+      oneYearChangePct: live.oneYearChangePct ?? stock.oneYearChangePct,
       volume: live.volume > 0 ? live.volume : stock.volume,
       ratios: {
         ...stock.ratios,
@@ -375,31 +559,57 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
     };
   });
 
-  const totalUniverseCap = mergedWithLiveCaps.reduce(
+  // Compute KMI-30 / Core Shariah index weights from core universe caps
+  const coreUniverseCap = mergedWithLiveCaps.reduce(
     (sum, s) => sum + Math.max(0, s.ratios.marketCapBln),
     0,
   );
-  const mergedStocks: Kmi30Stock[] =
-    psxRes.isLive && totalUniverseCap > 0
+  const reweightedCore: Kmi30Stock[] =
+    psxRes.isLive && coreUniverseCap > 0
       ? mergedWithLiveCaps.map((s) => ({
           ...s,
-          psxIndexWeightPct: Number(((s.ratios.marketCapBln / totalUniverseCap) * 100).toFixed(2)),
+          psxIndexWeightPct: Number(((s.ratios.marketCapBln / coreUniverseCap) * 100).toFixed(2)),
         }))
       : mergedWithLiveCaps;
 
-  const mergedFunds: MufapFundNav[] = MUFAP_REFERENCE_FUNDS.map((f) => {
+  // Include ALL remaining live listed PSX symbols detected from dps.psx.com.pk/screener
+  const additionalLiveStocks: Kmi30Stock[] = [];
+  for (const [symbol, q] of psxRes.quotesMap.entries()) {
+    if (seenSymbols.has(symbol)) continue;
+    seenSymbols.add(symbol);
+    additionalLiveStocks.push(buildSynthesizedLiveStock(q));
+  }
+  additionalLiveStocks.sort((a, b) => b.ratios.marketCapBln - a.ratios.marketCapBln);
+
+  const mergedStocks: Kmi30Stock[] = [...reweightedCore, ...additionalLiveStocks];
+
+  const mufapMergedCore: MufapFundNav[] = MUFAP_REFERENCE_FUNDS.map((f) => {
     const live = mufapRes.navMap.get(f.fundCode);
-    if (!live) return f;
+    const psxEtfQuote = f.fundCode === 'MIIETF' ? psxRes.quotesMap.get('MIIETF') : undefined;
+    if (!live && !psxEtfQuote) return f;
+
+    const chosenNav = live?.nav ?? psxEtfQuote?.price ?? f.nav;
+    const chosenOneYear =
+      live?.oneYearReturnPct ?? psxEtfQuote?.oneYearChangePct ?? f.oneYearReturnPct;
+    const chosenYtd =
+      live && live.ytdReturnPct !== 0
+        ? live.ytdReturnPct
+        : chosenOneYear !== undefined
+          ? chosenOneYear
+          : f.ytdReturnPct;
+
     return {
       ...f,
-      nav: live.nav,
-      ytdReturnPct: live.ytdReturnPct !== 0 ? live.ytdReturnPct : f.ytdReturnPct,
-      validityDate: live.validityDate || f.validityDate,
+      nav: chosenNav,
+      ytdReturnPct: chosenYtd,
+      oneYearReturnPct: chosenOneYear,
+      validityDate: live?.validityDate || f.validityDate,
       source: 'LIVE_MUFAP',
     };
   });
 
-  const dividendAnnouncements = await syncPsxDividendAnnouncements(mergedStocks);
+  const mergedFunds: MufapFundNav[] = [...mufapMergedCore, ...mufapRes.extraLiveFunds];
+  const dividendAnnouncements = await syncPsxDividendAnnouncements(reweightedCore);
 
   const snapshot: CachedMarketData = {
     fetchedAt: Date.now(),
@@ -415,6 +625,8 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
       kse100IndexPoints: psxRes.kse100Points,
       kse100ChangePct: psxRes.kse100ChangePct,
       indices: psxRes.indices,
+      psxSymbolCount: mergedStocks.length,
+      mufapFundCount: mergedFunds.length,
     },
   };
 
@@ -424,6 +636,7 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
 
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const ALLOWED_HINTS = new Set(['AUTO', 'INVESTIFY_PSX', 'PQFT_MUTUAL_FUND', 'MAHAANA_RETIREMENT']);
+const VALID_PSX_SYMBOL_REGEX = /^[A-Z0-9-]{1,12}$/;
 
 async function startServer() {
   const app = express();
@@ -445,6 +658,103 @@ async function startServer() {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Market sync failed';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get('/api/market/quote/:symbol', async (req, res) => {
+    try {
+      const cleanSymbol = String(req.params.symbol || '').trim().toUpperCase();
+      if (!VALID_PSX_SYMBOL_REGEX.test(cleanSymbol)) {
+        res.status(400).json({ error: 'Invalid PSX stock symbol format.' });
+        return;
+      }
+
+      const cached = await getMergedMarketSnapshot(false);
+      const existing = cached.stocks.find((s) => s.symbol === cleanSymbol);
+
+      try {
+        const companyUrl = `https://dps.psx.com.pk/company/${encodeURIComponent(cleanSymbol)}`;
+        const companyHtml = await fetchWithTimeout(companyUrl, 5500);
+        const parsed = parseDpsPsxCompanyHtml(cleanSymbol, companyHtml);
+        if (parsed) {
+          const isShariah = existing ? existing.indexMembership !== 'PSX_ALL_SHARE' : false;
+          const shariahCategory =
+            existing?.shariahCategory ?? mapPsxSectorToShariahCategory(parsed.sectorName, '', isShariah);
+          const mergedStock: Kmi30Stock = existing
+            ? {
+                ...existing,
+                name: parsed.name || existing.name,
+                sector: parsed.sectorName || existing.sector,
+                price: parsed.price,
+                change: parsed.change,
+                changePct: parsed.changePct,
+                high52w: parsed.high52w ?? existing.high52w,
+                low52w: parsed.low52w ?? existing.low52w,
+                volume: parsed.volume > 0 ? parsed.volume : existing.volume,
+              }
+            : {
+                symbol: cleanSymbol,
+                name: parsed.name,
+                sector: parsed.sectorName,
+                shariahCategory,
+                indexMembership: 'PSX_ALL_SHARE',
+                psxIndexWeightPct: 0.05,
+                price: parsed.price,
+                change: parsed.change,
+                changePct: parsed.changePct,
+                volume: parsed.volume,
+                high52w: parsed.high52w ?? Number((parsed.price * 1.15).toFixed(2)),
+                low52w: parsed.low52w ?? Number((parsed.price * 0.85).toFixed(2)),
+                lastDps: 0,
+                nextExDate: 'N/A',
+                isLivePsxDetected: true,
+                ratios: {
+                  peRatio: 0,
+                  eps: 0,
+                  pbRatio: 1,
+                  roePct: 0,
+                  roaPct: 0,
+                  dividendYieldPct: 0,
+                  payoutRatioPct: 0,
+                  debtToEquity: 0,
+                  currentRatio: 1,
+                  marketCapBln: 0,
+                },
+                shariahScreening: {
+                  debtToAssetsPct: 0,
+                  nonCompliantInvPct: 0,
+                  nonCompliantIncomePct: 0,
+                  illiquidAssetsPct: 0,
+                  charityPurificationPct: 0,
+                  compliantStatus: 'PSX Listed',
+                },
+              };
+
+          if (marketCache) {
+            const idx = marketCache.stocks.findIndex((s) => s.symbol === cleanSymbol);
+            if (idx >= 0) {
+              marketCache.stocks[idx] = mergedStock;
+            } else {
+              marketCache.stocks.push(mergedStock);
+            }
+          }
+
+          res.json({ stock: mergedStock, source: 'LIVE_DPS_PSX_COMPANY' });
+          return;
+        }
+      } catch {
+        // Fallback to cached screener entry if available
+      }
+
+      if (existing) {
+        res.json({ stock: existing, source: 'CACHED_DPS_PSX' });
+        return;
+      }
+
+      res.status(404).json({ error: `Symbol ${cleanSymbol} not found on PSX.` });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to lookup symbol.';
       res.status(500).json({ error: message });
     }
   });

@@ -18,5 +18,6 @@ test('rules enforce default deny and strict owner isolation', () => {
   assert.match(rules, /data\.status in \['PENDING_CONFIRMATION', 'UPCOMING', 'RECEIVED'\]/);
   assert.match(rules, /strategyType in \['LONG_TERM', 'TRADING_SWING', 'DIVIDEND_INCOME', 'RETIREMENT'\]/);
   assert.match(rules, /freeCash is number && data\.freeCash >= 0/);
+  assert.match(rules, /'portfolioId', 'name', 'shares', 'avgCost'/);
   assert.match(rules, /incoming\(\)\.updatedAt == request\.time/);
 });

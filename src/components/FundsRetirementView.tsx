@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { PieChart, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { Pencil, PieChart, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   FundAccount,
   FundAccountType,
@@ -9,18 +9,20 @@ import type {
   MufapFundNav,
   PsxHolding,
 } from '../types/portfolio';
-import { computeMutualFundLookThrough, formatPkr } from '../utils/portfolioMath';
+import { computeMutualFundLookThrough, formatPkr, matchMufapReferenceForAccount } from '../utils/portfolioMath';
 import { CHART_HEX_PALETTE, DonutAllocationChart } from './PortfolioCharts';
 
 interface FundsRetirementViewProps {
   funds: FundAccount[];
   mufapNavs: MufapFundNav[];
   mufapSource: 'LIVE_MUFAP' | 'REFERENCE_SNAPSHOT';
+  lastSyncedAt?: string;
   syncing: boolean;
   holdings?: PsxHolding[];
   universeMap?: Record<string, Kmi30Stock>;
   onSyncMufap: () => Promise<void>;
   onAddFund: (fund: Omit<FundAccount, 'id' | 'ownerId'>) => Promise<void>;
+  onUpdateFund: (fund: FundAccount, preserveManualNav?: boolean) => Promise<void>;
   onDeleteFund: (fundId: string) => Promise<void>;
   onOpenSnapModal: () => void;
 }
@@ -41,11 +43,13 @@ export function FundsRetirementView({
   funds,
   mufapNavs,
   mufapSource,
+  lastSyncedAt,
   syncing,
   holdings = [],
   universeMap = {},
   onSyncMufap,
   onAddFund,
+  onUpdateFund,
   onDeleteFund,
   onOpenSnapModal,
 }: FundsRetirementViewProps) {
@@ -54,13 +58,29 @@ export function FundsRetirementView({
   const [accountType, setAccountType] = useState<FundAccountType>('MUTUAL_FUND');
   const [riskProfile, setRiskProfile] = useState<FundRiskProfile>('LOW_RISK_SHARIAH');
   const [units, setUnits] = useState('');
-  const [nav, setNav] = useState('106.42');
+  const [nav, setNav] = useState(String(mufapNavs[0]?.nav ?? '123.5706'));
   const [investedAmount, setInvestedAmount] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Edit Fund State
+  const editPanelRef = useRef<HTMLDivElement | null>(null);
+  const [editingFundId, setEditingFundId] = useState<string | null>(null);
+  const [editProvider, setEditProvider] = useState<FundProvider>('PQFT');
+  const [editFundName, setEditFundName] = useState('');
+  const [editAccountType, setEditAccountType] = useState<FundAccountType>('MUTUAL_FUND');
+  const [editRiskProfile, setEditRiskProfile] = useState<FundRiskProfile>('LOW_RISK_SHARIAH');
+  const [editUnits, setEditUnits] = useState('');
+  const [editNav, setEditNav] = useState('');
+  const [editInvested, setEditInvested] = useState('');
+  const [editErrorMsg, setEditErrorMsg] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const [selectedFundCode, setSelectedFundCode] = useState<string>(
     mufapNavs[0]?.fundCode ?? 'PQIIF',
   );
+  const [mufapSearch, setMufapSearch] = useState('');
+  const [showAllMufap, setShowAllMufap] = useState(false);
 
   const [selectedPresetCode, setSelectedPresetCode] = useState<string>('');
 
@@ -153,10 +173,109 @@ export function FundsRetirementView({
     }
   }
 
+  function startEditFund(f: FundAccount) {
+    setEditErrorMsg(null);
+    setEditingFundId(f.id);
+    setEditProvider(f.provider);
+    setEditFundName(f.fundName);
+    setEditAccountType(f.accountType);
+    setEditRiskProfile(f.riskProfile);
+    setEditUnits(String(f.units));
+    setEditNav(String(f.nav));
+    setEditInvested(String(f.investedAmount));
+    setTimeout(() => {
+      editPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
+  }
+
+  async function handleSaveFundEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingFund) return;
+    setEditErrorMsg(null);
+
+    const parsedUnits = Number(editUnits);
+    const parsedNav = Number(editNav);
+    const parsedInvested = Number(editInvested);
+
+    if (!editFundName.trim()) {
+      setEditErrorMsg('Fund name is required.');
+      return;
+    }
+    if (!Number.isFinite(parsedUnits) || parsedUnits <= 0) {
+      setEditErrorMsg('Units must be greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedNav) || parsedNav <= 0) {
+      setEditErrorMsg('NAV must be greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedInvested) || parsedInvested < 0) {
+      setEditErrorMsg('Invested cost cannot be negative.');
+      return;
+    }
+
+    const updatedValue = Number((parsedUnits * parsedNav).toFixed(2));
+    const matchedRef = matchMufapReferenceForAccount(
+      { ...editingFund, provider: editProvider, fundName: editFundName.trim() },
+      mufapNavs,
+    );
+    const isUsingMufapNav =
+      matchedRef !== undefined && Math.abs(matchedRef.nav - parsedNav) <= 0.0002;
+
+    setSavingEdit(true);
+    try {
+      await onUpdateFund(
+        {
+          ...editingFund,
+          provider: editProvider,
+          fundName: editFundName.trim(),
+          accountType: editAccountType,
+          riskProfile: editRiskProfile,
+          units: Number(parsedUnits.toFixed(4)),
+          nav: Number(parsedNav.toFixed(4)),
+          investedAmount: Number(parsedInvested.toFixed(2)),
+          currentValue: updatedValue,
+          lastUpdatedSource: isUsingMufapNav ? 'MUFAP_SYNC' : 'MANUAL',
+        },
+        !isUsingMufapNav,
+      );
+      setEditingFundId(null);
+    } catch (err) {
+      setEditErrorMsg(err instanceof Error ? err.message : 'Unable to save fund changes.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  const editingFund = useMemo(
+    () => (editingFundId ? funds.find((f) => f.id === editingFundId) ?? null : null),
+    [editingFundId, funds],
+  );
+
+  const editingMatchedMufap = useMemo(() => {
+    if (!editingFund) return undefined;
+    return matchMufapReferenceForAccount(
+      { ...editingFund, provider: editProvider, fundName: editFundName.trim() },
+      mufapNavs,
+    );
+  }, [editingFund, editProvider, editFundName, mufapNavs]);
+
   const totalCurrent = funds.reduce((s, f) => s + f.currentValue, 0);
   const totalInvested = funds.reduce((s, f) => s + f.investedAmount, 0);
   const totalReturn = totalCurrent - totalInvested;
   const totalReturnPct = totalInvested > 0 ? (totalReturn / totalInvested) * 100 : 0;
+
+  const pqftFunds = useMemo(() => funds.filter((f) => f.provider === 'PQFT'), [funds]);
+  const pqftCurrent = pqftFunds.reduce((s, f) => s + f.currentValue, 0);
+  const pqftInvested = pqftFunds.reduce((s, f) => s + f.investedAmount, 0);
+  const pqftGain = pqftCurrent - pqftInvested;
+  const pqftPct = pqftInvested > 0 ? (pqftGain / pqftInvested) * 100 : 0;
+
+  const mahaanaFunds = useMemo(() => funds.filter((f) => f.provider === 'MAHAANA'), [funds]);
+  const mahaanaCurrent = mahaanaFunds.reduce((s, f) => s + f.currentValue, 0);
+  const mahaanaInvested = mahaanaFunds.reduce((s, f) => s + f.investedAmount, 0);
+  const mahaanaGain = mahaanaCurrent - mahaanaInvested;
+  const mahaanaPct = mahaanaInvested > 0 ? (mahaanaGain / mahaanaInvested) * 100 : 0;
 
   const selectedFund =
     mufapNavs.find((m) => m.fundCode === selectedFundCode) ?? mufapNavs[0];
@@ -171,6 +290,27 @@ export function FundsRetirementView({
       })),
     [selectedFund],
   );
+
+  const latestMufapDate = useMemo(() => {
+    let best = '';
+    for (const m of mufapNavs) {
+      if (m.validityDate && m.validityDate > best) best = m.validityDate;
+    }
+    return best || new Date().toISOString().slice(0, 10);
+  }, [mufapNavs]);
+
+  const filteredMufapRows = useMemo(() => {
+    const q = mufapSearch.trim().toLowerCase();
+    const list = q
+      ? mufapNavs.filter(
+          (m) =>
+            m.fundName.toLowerCase().includes(q) ||
+            m.fundCode.toLowerCase().includes(q) ||
+            m.category.toLowerCase().includes(q),
+        )
+      : mufapNavs;
+    return showAllMufap || q ? list : list.slice(0, 30);
+  }, [mufapNavs, mufapSearch, showAllMufap]);
 
   const lookThrough = useMemo(
     () => computeMutualFundLookThrough(funds, mufapNavs, holdings, universeMap),
@@ -192,51 +332,120 @@ export function FundsRetirementView({
     <div className="space-y-6">
       {/* Summary Strip */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">
-            Total Mutual Funds & Retirement
+        <div
+          data-testid="funds-summary-mufap-card"
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">
+              Total Mutual Funds &amp; Retirement
+            </span>
+            <span
+              data-testid="mufap-live-badge"
+              className={`text-[11px] font-medium px-2 py-0.5 rounded whitespace-nowrap ${
+                mufapSource === 'LIVE_MUFAP'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {mufapSource === 'LIVE_MUFAP' ? 'Live MUFAP NAV' : 'MUFAP Reference'}
+            </span>
           </div>
           <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
             {formatPkr(totalCurrent)}
-          </div>
-          <div className="text-xs text-slate-600 font-mono tabular-nums">
-            Invested: {formatPkr(totalInvested)} · Auto-revalued via MUFAP
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">
-            PQFT Low-Risk Shariah Balance
-          </div>
-          <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-            {formatPkr(
-              funds
-                .filter((f) => f.provider === 'PQFT')
-                .reduce((s, f) => s + f.currentValue, 0),
-            )}
-          </div>
-          <div className="text-xs text-slate-600">Pak-Qatar Islamic Mutual Funds</div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">
-            Mahaana Retirement Plan (VPS)
-          </div>
-          <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-            {formatPkr(
-              funds
-                .filter((f) => f.provider === 'MAHAANA')
-                .reduce((s, f) => s + f.currentValue, 0),
-            )}
           </div>
           <div
             className={`text-xs font-medium font-mono tabular-nums ${
               totalReturn >= 0 ? 'text-emerald-700' : 'text-red-700'
             }`}
           >
-            Combined Gain: {totalReturn >= 0 ? '+' : ''}
+            Total Gain: {totalReturn >= 0 ? '+' : ''}
             {formatPkr(totalReturn)} ({totalReturnPct >= 0 ? '+' : ''}
             {totalReturnPct.toFixed(2)}%)
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-0.5">
+            <span className="text-xs text-slate-600 font-mono tabular-nums whitespace-nowrap">
+              Invested: {formatPkr(totalInvested)} · <span className="text-slate-700">{latestMufapDate}</span>
+            </span>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={onSyncMufap}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline disabled:opacity-50 shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{syncing ? 'Updating...' : 'Refresh NAV'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">
+              PQFT Low-Risk Shariah Balance
+            </span>
+            {pqftFunds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => startEditFund(pqftFunds[0])}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline shrink-0"
+              >
+                <Pencil className="w-3 h-3" aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+            )}
+          </div>
+          <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+            {formatPkr(pqftCurrent)}
+          </div>
+          <div
+            className={`text-xs font-medium font-mono tabular-nums ${
+              pqftGain >= 0 ? 'text-emerald-700' : 'text-red-700'
+            }`}
+          >
+            {pqftFunds.length > 0
+              ? `PQFT Gain: ${pqftGain >= 0 ? '+' : ''}${formatPkr(pqftGain)} (${pqftPct >= 0 ? '+' : ''}${pqftPct.toFixed(2)}%)`
+              : 'Pak-Qatar Islamic Mutual Funds'}
+          </div>
+          <div className="text-xs text-slate-500">
+            {pqftFunds.length > 0
+              ? `${pqftFunds.length} PQFT account${pqftFunds.length === 1 ? '' : 's'} · Invested ${formatPkr(pqftInvested)}`
+              : 'Pak-Qatar Islamic Mutual Funds'}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500">
+              Mahaana Retirement Plan (VPS)
+            </span>
+            {mahaanaFunds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => startEditFund(mahaanaFunds[0])}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline shrink-0"
+              >
+                <Pencil className="w-3 h-3" aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+            )}
+          </div>
+          <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+            {formatPkr(mahaanaCurrent)}
+          </div>
+          <div
+            className={`text-xs font-medium font-mono tabular-nums ${
+              mahaanaGain >= 0 ? 'text-emerald-700' : 'text-red-700'
+            }`}
+          >
+            {mahaanaFunds.length > 0
+              ? `Mahaana Gain: ${mahaanaGain >= 0 ? '+' : ''}${formatPkr(mahaanaGain)} (${mahaanaPct >= 0 ? '+' : ''}${mahaanaPct.toFixed(2)}%)`
+              : 'No Mahaana VPS funds yet'}
+          </div>
+          <div className="text-xs text-slate-500">
+            {mahaanaFunds.length > 0
+              ? `${mahaanaFunds.length} Mahaana account${mahaanaFunds.length === 1 ? '' : 's'} · Invested ${formatPkr(mahaanaInvested)}`
+              : 'Mahaana Islamic Retirement Sub-Funds'}
           </div>
         </div>
       </section>
@@ -260,10 +469,10 @@ export function FundsRetirementView({
               onChange={(e) => applyMufapPreset(e.target.value)}
               className="h-9 px-3 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg max-w-[260px]"
             >
-              <option value="">Quick-fill Known MUFAP / VPS Fund...</option>
-              {mufapNavs.map((m) => (
+              <option value="">Quick-fill Live MUFAP Fund ({mufapNavs.length})...</option>
+              {mufapNavs.slice(0, 80).map((m) => (
                 <option key={m.fundCode} value={m.fundCode}>
-                  {m.fundCode} — {m.fundName} (NAV {m.nav.toFixed(2)})
+                  {m.fundCode} — {m.fundName} (NAV {m.nav.toFixed(4)})
                 </option>
               ))}
             </select>
@@ -315,8 +524,8 @@ export function FundsRetirementView({
             <input
               id="fund-units"
               type="number"
-              step="0.01"
-              min="0.01"
+              step="any"
+              min="0.0001"
               placeholder="e.g. 2500"
               value={units}
               onChange={(e) => setUnits(e.target.value)}
@@ -331,8 +540,8 @@ export function FundsRetirementView({
             <input
               id="fund-nav"
               type="number"
-              step="0.01"
-              min="0.01"
+              step="any"
+              min="0.0001"
               value={nav}
               onChange={(e) => setNav(e.target.value)}
               className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
@@ -346,7 +555,7 @@ export function FundsRetirementView({
             <input
               id="fund-invested"
               type="number"
-              step="1"
+              step="any"
               min="0"
               placeholder="Optional"
               value={investedAmount}
@@ -412,6 +621,176 @@ export function FundsRetirementView({
           </span>
         </div>
 
+        {editingFund && (
+          <div
+            ref={editPanelRef}
+            data-testid="edit-fund-panel"
+            className="p-5 bg-emerald-50/60 border-b border-emerald-200 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Edit Fund / Retirement Account — {editingFund.fundName}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Update units, NAV, invested cost, or account classification and save directly to your portfolio.
+                </p>
+              </div>
+              {editingMatchedMufap && (
+                <button
+                  type="button"
+                  onClick={() => setEditNav(String(editingMatchedMufap.nav))}
+                  className="text-xs font-medium text-emerald-800 bg-white border border-emerald-200 px-3 py-1.5 rounded-lg hover:bg-emerald-50"
+                >
+                  Use Live MUFAP NAV ({editingMatchedMufap.nav.toFixed(4)})
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleSaveFundEdit}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
+            >
+              <div>
+                <label htmlFor="edit-fund-provider" className="block text-xs font-medium text-slate-700 mb-1">
+                  Provider
+                </label>
+                <select
+                  id="edit-fund-provider"
+                  value={editProvider}
+                  onChange={(e) => setEditProvider(e.target.value as FundProvider)}
+                  className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="PQFT">PQFT (Pak-Qatar)</option>
+                  <option value="MAHAANA">Mahaana Retirement</option>
+                  <option value="OTHER">Other Shariah AMC / VPS</option>
+                </select>
+              </div>
+
+              <div className="lg:col-span-2">
+                <label htmlFor="edit-fund-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Fund / Plan Name
+                </label>
+                <input
+                  id="edit-fund-name"
+                  type="text"
+                  value={editFundName}
+                  onChange={(e) => setEditFundName(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-fund-units" className="block text-xs font-medium text-slate-700 mb-1">
+                  Units
+                </label>
+                <input
+                  id="edit-fund-units"
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  value={editUnits}
+                  onChange={(e) => setEditUnits(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-fund-nav" className="block text-xs font-medium text-slate-700 mb-1">
+                  NAV (PKR)
+                </label>
+                <input
+                  id="edit-fund-nav"
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  value={editNav}
+                  onChange={(e) => setEditNav(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-fund-invested" className="block text-xs font-medium text-slate-700 mb-1">
+                  Invested Cost (PKR)
+                </label>
+                <input
+                  id="edit-fund-invested"
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={editInvested}
+                  onChange={(e) => setEditInvested(e.target.value)}
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>Account:</span>
+                    <select
+                      aria-label="Edit Account Type"
+                      value={editAccountType}
+                      onChange={(e) => setEditAccountType(e.target.value as FundAccountType)}
+                      className="px-2 py-1 bg-white border border-slate-300 rounded"
+                    >
+                      <option value="MUTUAL_FUND">Mutual Fund</option>
+                      <option value="RETIREMENT_VPS">Retirement VPS</option>
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>Profile:</span>
+                    <select
+                      aria-label="Edit Risk Profile"
+                      value={editRiskProfile}
+                      onChange={(e) => setEditRiskProfile(e.target.value as FundRiskProfile)}
+                      className="px-2 py-1 bg-white border border-slate-300 rounded"
+                    >
+                      <option value="LOW_RISK_SHARIAH">Low-Risk Shariah</option>
+                      <option value="BALANCED_SHARIAH">Balanced Shariah</option>
+                      <option value="EQUITY_SHARIAH">Shariah Equity</option>
+                    </select>
+                  </label>
+                  <span className="font-mono tabular-nums text-slate-700">
+                    Updated Value:{' '}
+                    <strong className="text-slate-900">
+                      {formatPkr((Number(editUnits) || 0) * (Number(editNav) || 0))}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFundId(null);
+                      setEditErrorMsg(null);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    data-testid="save-fund-edit-btn"
+                    className="px-4 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-50"
+                  >
+                    {savingEdit ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {editErrorMsg && (
+              <p role="alert" className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {editErrorMsg}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
@@ -430,8 +809,12 @@ export function FundsRetirementView({
               {funds.map((f) => {
                 const gain = f.currentValue - f.investedAmount;
                 const pct = f.investedAmount > 0 ? (gain / f.investedAmount) * 100 : 0;
+                const isEditingRow = editingFundId === f.id;
                 return (
-                  <tr key={f.id} className="hover:bg-slate-50 transition-colors">
+                  <tr
+                    key={f.id}
+                    className={`transition-colors ${isEditingRow ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}
+                  >
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-900">{f.fundName}</div>
                       <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
@@ -455,10 +838,10 @@ export function FundsRetirementView({
                       {RISK_LABELS[f.riskProfile]}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {f.units.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      {f.units.toLocaleString(undefined, { maximumFractionDigits: 4 })}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {f.nav.toFixed(2)}
+                      {f.nav.toFixed(4)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
                       {formatPkr(f.investedAmount)}
@@ -475,15 +858,27 @@ export function FundsRetirementView({
                       {formatPkr(gain)} ({pct >= 0 ? '+' : ''}
                       {pct.toFixed(1)}%)
                     </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        aria-label={`Delete ${f.fundName}`}
-                        onClick={() => onDeleteFund(f.id)}
-                        className="p-2 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Edit ${f.fundName}`}
+                          data-testid={`edit-fund-${f.id}`}
+                          onClick={() => startEditFund(f)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 hover:text-slate-900"
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${f.fundName}`}
+                          onClick={() => onDeleteFund(f.id)}
+                          className="p-2 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
+                        >
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -516,7 +911,7 @@ export function FundsRetirementView({
                 onChange={(e) => setSelectedFundCode(e.target.value)}
                 className="h-9 px-3 text-xs font-medium bg-white border border-slate-300 rounded-lg w-full sm:w-auto sm:max-w-[270px]"
               >
-                {mufapNavs.map((m) => (
+                {mufapNavs.slice(0, 60).map((m) => (
                   <option key={m.fundCode} value={m.fundCode}>
                     {m.fundCode} — {m.fundName}
                   </option>
@@ -527,27 +922,37 @@ export function FundsRetirementView({
             {/* Fund Meta Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 font-mono tabular-nums">
               <div>
-                <div className="text-slate-500 font-sans">NAV / Unit</div>
+                <div className="text-slate-500 font-sans">Live NAV / Unit</div>
                 <div className="font-semibold text-slate-900 mt-0.5">
-                  PKR {selectedFund.nav.toFixed(2)}
+                  PKR {selectedFund.nav.toFixed(4)}
                 </div>
               </div>
               <div>
-                <div className="text-slate-500 font-sans">YTD Return</div>
-                <div className="font-semibold text-emerald-800 mt-0.5">
-                  +{selectedFund.ytdReturnPct.toFixed(2)}%
+                <div className="text-slate-500 font-sans">1Y / YTD Return</div>
+                <div
+                  className={`font-semibold mt-0.5 ${
+                    (selectedFund.oneYearReturnPct ?? selectedFund.ytdReturnPct) >= 0
+                      ? 'text-emerald-800'
+                      : 'text-red-700'
+                  }`}
+                >
+                  {(selectedFund.oneYearReturnPct ?? selectedFund.ytdReturnPct) >= 0 ? '+' : ''}
+                  {(selectedFund.oneYearReturnPct ?? selectedFund.ytdReturnPct).toFixed(2)}%
                 </div>
               </div>
               <div>
-                <div className="text-slate-500 font-sans">Fund Size (AUM)</div>
+                <div className="text-slate-500 font-sans">NAV Date</div>
                 <div className="font-semibold text-slate-900 mt-0.5">
-                  PKR {(selectedFund.aumBln ?? 0).toFixed(1)}B
+                  {selectedFund.validityDate}
                 </div>
               </div>
               <div>
-                <div className="text-slate-500 font-sans">Expense Ratio</div>
+                <div className="text-slate-500 font-sans">Expense / AUM</div>
                 <div className="font-semibold text-slate-900 mt-0.5">
-                  {(selectedFund.expenseRatioPct ?? 0).toFixed(2)}%
+                  {selectedFund.expenseRatioPct !== undefined
+                    ? `${selectedFund.expenseRatioPct.toFixed(2)}%`
+                    : 'MUFAP Live'}
+                  {selectedFund.aumBln ? ` · ${selectedFund.aumBln.toFixed(1)}B` : ''}
                 </div>
               </div>
             </div>
@@ -651,25 +1056,35 @@ export function FundsRetirementView({
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              MUFAP Shariah Mutual Fund & VPS NAV Reference
+              Live MUFAP Shariah Mutual Fund &amp; VPS NAV Feed ({mufapNavs.length} Funds)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Source:{' '}
               {mufapSource === 'LIVE_MUFAP'
-                ? 'Live MUFAP Feed (mufap.com.pk)'
+                ? `Real-Time MUFAP Sync (${latestMufapDate}${lastSyncedAt ? ` · synced ${new Date(lastSyncedAt).toLocaleTimeString()}` : ''})`
                 : 'Cached MUFAP Reference Snapshot'}{' '}
-              · Click any fund row to inspect its holdings %
+              · Click any row to inspect holdings
             </p>
           </div>
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={onSyncMufap}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{syncing ? 'Syncing MUFAP...' : 'Sync MUFAP NAVs'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label="Search live MUFAP funds"
+              placeholder="Search PQFT, Mahaana, Meezan, NBP..."
+              value={mufapSearch}
+              onChange={(e) => setMufapSearch(e.target.value)}
+              className="h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg w-56 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+            />
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={onSyncMufap}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{syncing ? 'Syncing MUFAP...' : 'Sync MUFAP NAVs'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -679,15 +1094,16 @@ export function FundsRetirementView({
                 <th className="py-3 px-4">Fund</th>
                 <th className="py-3 px-4">Category</th>
                 <th className="py-3 px-4 text-right">NAV (PKR)</th>
-                <th className="py-3 px-4 text-right">YTD Return</th>
+                <th className="py-3 px-4 text-right">1Y / YTD Return</th>
                 <th className="py-3 px-4 text-right">Top Holding</th>
                 <th className="py-3 px-4 text-right">Validity Date</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {mufapNavs.map((m) => {
+              {filteredMufapRows.map((m) => {
                 const isSelected = selectedFund?.fundCode === m.fundCode;
                 const leadHolding = m.topHoldings?.[0];
+                const retPct = m.oneYearReturnPct ?? m.ytdReturnPct;
                 return (
                   <tr
                     key={m.fundCode}
@@ -707,13 +1123,23 @@ export function FundsRetirementView({
                     </td>
                     <td className="py-2.5 px-4 text-xs text-slate-600">{m.category}</td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
-                      {m.nav.toFixed(2)}
+                      {m.nav.toFixed(4)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
-                      +{m.ytdReturnPct.toFixed(2)}%
+                    <td
+                      className={`py-2.5 px-4 text-right font-mono tabular-nums ${
+                        retPct > 0
+                          ? 'text-emerald-700'
+                          : retPct < 0
+                            ? 'text-red-700'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {retPct !== 0
+                        ? `${retPct > 0 ? '+' : ''}${retPct.toFixed(2)}%`
+                        : '—'}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-slate-600">
-                      {leadHolding ? `${leadHolding.symbol ?? leadHolding.sector} (${leadHolding.pct.toFixed(0)}%)` : '—'}
+                      {leadHolding ? `${leadHolding.symbol ?? leadHolding.sector} (${leadHolding.pct.toFixed(0)}%)` : 'MUFAP Live'}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-slate-500">
                       {m.validityDate}
@@ -724,6 +1150,21 @@ export function FundsRetirementView({
             </tbody>
           </table>
         </div>
+
+        {!mufapSearch.trim() && mufapNavs.length > 30 && (
+          <div className="px-6 py-3 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Showing {filteredMufapRows.length} of {mufapNavs.length} live MUFAP Islamic mutual &amp; pension funds
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllMufap((prev) => !prev)}
+              className="font-medium text-emerald-800 hover:underline"
+            >
+              {showAllMufap ? 'Show Top 30' : `Show All ${mufapNavs.length} MUFAP Funds`}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

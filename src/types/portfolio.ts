@@ -14,7 +14,7 @@ export type DividendStatus = 'PENDING_CONFIRMATION' | 'UPCOMING' | 'RECEIVED';
 
 export type AlertType = 'PRICE_ABOVE' | 'PRICE_BELOW' | 'YIELD_ABOVE' | 'HOLDING_CAP';
 
-export type ShariahIndexMembership = 'KMI_30' | 'KSE_100_SHARIAH';
+export type ShariahIndexMembership = 'KMI_30' | 'KSE_100_SHARIAH' | 'KMI_ALL_SHARE' | 'PSX_ALL_SHARE';
 
 export interface FinancialRatios {
   peRatio: number;
@@ -35,7 +35,7 @@ export interface ShariahScreening {
   nonCompliantIncomePct: number; // Must be < 5%
   illiquidAssetsPct: number; // Must be >= 25%
   charityPurificationPct: number; // % of dividend to purify
-  compliantStatus: 'KMI-30 Compliant' | 'KSE-100 Shariah' | 'Shariah Screened';
+  compliantStatus: 'KMI-30 Compliant' | 'KSE-100 Shariah' | 'KMI All-Share' | 'PSX Listed' | 'Shariah Screened';
 }
 
 export interface Kmi30Stock {
@@ -48,11 +48,13 @@ export interface Kmi30Stock {
   price: number;
   change: number;
   changePct: number;
+  oneYearChangePct?: number;
   volume: number;
   high52w: number;
   low52w: number;
   lastDps: number;
   nextExDate: string;
+  isLivePsxDetected?: boolean;
   ratios: FinancialRatios;
   shariahScreening: ShariahScreening;
 }
@@ -207,6 +209,7 @@ export interface MufapFundNav {
   category: string;
   nav: number;
   ytdReturnPct: number;
+  oneYearReturnPct?: number;
   validityDate: string;
   source: 'LIVE_MUFAP' | 'REFERENCE';
   aumBln?: number;
@@ -243,6 +246,8 @@ export interface MarketSyncStatus {
   kmi30ChangePct: number;
   kse100IndexPoints?: number;
   kse100ChangePct?: number;
+  psxSymbolCount?: number;
+  mufapFundCount?: number;
   indices?: PsxIndexQuote[];
 }
 
