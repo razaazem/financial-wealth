@@ -1,0 +1,524 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User portfolio preferences, tax filer status, and stock count guardrail settings.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "taxFilerStatus": {
+          "type": "string",
+          "enum": ["FILER", "NON_FILER"]
+        },
+        "minStockTarget": {
+          "type": "integer"
+        },
+        "maxStockCap": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "taxFilerStatus",
+        "minStockTarget",
+        "maxStockCap",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PsxHolding": {
+      "title": "PsxHolding",
+      "description": "An individual PSX stock holding owned by the user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "portfolioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "sector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shariahCategory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shares": {
+          "type": "number"
+        },
+        "avgCost": {
+          "type": "number"
+        },
+        "currentPrice": {
+          "type": "number"
+        },
+        "isKmi30": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["MANUAL", "INVESTIFY_SNAP", "INVESTIFY_CSV", "SCREENER"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "symbol",
+        "name",
+        "sector",
+        "shariahCategory",
+        "shares",
+        "avgCost",
+        "currentPrice",
+        "isKmi30",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FundAccount": {
+      "title": "FundAccount",
+      "description": "Mutual fund or retirement plan position (PQFT Low-Risk Shariah, Mahaana Retirement VPS, etc.).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "portfolioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["PQFT", "MAHAANA", "OTHER"]
+        },
+        "fundName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["MUTUAL_FUND", "RETIREMENT_VPS"]
+        },
+        "riskProfile": {
+          "type": "string",
+          "enum": ["LOW_RISK_SHARIAH", "BALANCED_SHARIAH", "EQUITY_SHARIAH"]
+        },
+        "units": {
+          "type": "number"
+        },
+        "nav": {
+          "type": "number"
+        },
+        "investedAmount": {
+          "type": "number"
+        },
+        "currentValue": {
+          "type": "number"
+        },
+        "lastUpdatedSource": {
+          "type": "string",
+          "enum": ["MANUAL", "SNAP_UPLOAD", "MUFAP_SYNC"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "provider",
+        "fundName",
+        "accountType",
+        "riskProfile",
+        "units",
+        "nav",
+        "investedAmount",
+        "currentValue",
+        "lastUpdatedSource",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DividendRecord": {
+      "title": "DividendRecord",
+      "description": "Dividend payout entry with gross amount, WHT rate, net amount, and status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "portfolioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "exDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24
+        },
+        "payoutDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24
+        },
+        "dps": {
+          "type": "number"
+        },
+        "sharesHeld": {
+          "type": "number"
+        },
+        "grossAmount": {
+          "type": "number"
+        },
+        "whtRate": {
+          "type": "number"
+        },
+        "netAmount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["UPCOMING", "RECEIVED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "symbol",
+        "exDate",
+        "payoutDate",
+        "dps",
+        "sharesHeld",
+        "grossAmount",
+        "whtRate",
+        "netAmount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "Customizable user price, dividend yield, or stock count cap alert.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "portfolioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "alertType": {
+          "type": "string",
+          "enum": ["PRICE_ABOVE", "PRICE_BELOW", "YIELD_ABOVE", "HOLDING_CAP"]
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "symbol",
+        "alertType",
+        "threshold",
+        "isActive",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortfolioAccount": {
+      "title": "PortfolioAccount",
+      "description": "Named portfolio bucket created by the user for separating PSX holdings, funds, and strategies.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "description",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TradeTransaction": {
+      "title": "TradeTransaction",
+      "description": "Buy or sell equity order execution record with realized P&L.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "portfolioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "side": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "shares": {
+          "type": "number"
+        },
+        "price": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "realizedPnl": {
+          "type": "number"
+        },
+        "tradeDate": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "portfolioId",
+        "symbol",
+        "side",
+        "shares",
+        "price",
+        "totalAmount",
+        "realizedPnl",
+        "tradeDate",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile with tax filer status and stock cap targets."
+    },
+    "/users/{userId}/portfolios/{portfolioId}": {
+      "schema": { "$ref": "#/entities/PortfolioAccount" },
+      "description": "User named portfolios."
+    },
+    "/users/{userId}/holdings/{holdingId}": {
+      "schema": { "$ref": "#/entities/PsxHolding" },
+      "description": "User PSX stock holdings scoped to a portfolio."
+    },
+    "/users/{userId}/funds/{fundId}": {
+      "schema": { "$ref": "#/entities/FundAccount" },
+      "description": "User PQFT mutual fund and Mahaana retirement accounts scoped to a portfolio."
+    },
+    "/users/{userId}/dividends/{dividendId}": {
+      "schema": { "$ref": "#/entities/DividendRecord" },
+      "description": "User dividend payout ledger scoped to a portfolio."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "User customizable alerts scoped to a portfolio."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeTransaction" },
+      "description": "User buy/sell stock transaction ledger scoped to a portfolio."
+    }
+  }
+}

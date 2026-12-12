@@ -1,0 +1,607 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  DEFAULT_PORTFOLIO_ID,
+  DEMO_ALERTS,
+  DEMO_DIVIDENDS,
+  DEMO_FUNDS,
+  DEMO_HOLDINGS,
+  DEMO_PORTFOLIOS,
+} from '../data/kmi30Universe';
+import type {
+  DividendRecord,
+  FundAccount,
+  PortfolioAccount,
+  PriceAlert,
+  PsxHolding,
+  TaxFilerStatus,
+  TradeTransaction,
+  UserProfile,
+} from '../types/portfolio';
+
+const LOCAL_STORAGE_KEY = 'mizan_psx_portfolio_v1';
+
+export interface LocalPortfolioState {
+  taxFilerStatus: TaxFilerStatus;
+  minStockTarget: number;
+  maxStockCap: number;
+  portfolios: PortfolioAccount[];
+  activePortfolioId: string;
+  holdings: PsxHolding[];
+  funds: FundAccount[];
+  dividends: DividendRecord[];
+  alerts: PriceAlert[];
+  trades: TradeTransaction[];
+}
+
+export function sanitizeId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  return cleaned || `id_${Date.now()}`;
+}
+
+export function createRecordId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return sanitizeId(`${prefix}_${Date.now()}_${rand}`);
+}
+
+export function loadLocalPortfolio(): LocalPortfolioState {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalPortfolioState>;
+      if (Array.isArray(parsed.holdings) && Array.isArray(parsed.funds)) {
+        const portfolios =
+          Array.isArray(parsed.portfolios) && parsed.portfolios.length > 0
+            ? parsed.portfolios
+            : DEMO_PORTFOLIOS;
+        const activePortfolioId =
+          parsed.activePortfolioId && portfolios.some((p) => p.id === parsed.activePortfolioId)
+            ? parsed.activePortfolioId
+            : portfolios[0].id;
+        return {
+          taxFilerStatus: parsed.taxFilerStatus === 'NON_FILER' ? 'NON_FILER' : 'FILER',
+          minStockTarget: Number(parsed.minStockTarget) || 10,
+          maxStockCap: Number(parsed.maxStockCap) || 12,
+          portfolios,
+          activePortfolioId,
+          holdings: parsed.holdings,
+          funds: parsed.funds,
+          dividends: Array.isArray(parsed.dividends) ? parsed.dividends : DEMO_DIVIDENDS,
+          alerts: Array.isArray(parsed.alerts) ? parsed.alerts : DEMO_ALERTS,
+          trades: Array.isArray(parsed.trades) ? parsed.trades : [],
+        };
+      }
+    }
+  } catch {
+    // Use default starter portfolio
+  }
+
+  return {
+    taxFilerStatus: 'FILER',
+    minStockTarget: 10,
+    maxStockCap: 12,
+    portfolios: DEMO_PORTFOLIOS,
+    activePortfolioId: DEFAULT_PORTFOLIO_ID,
+    holdings: DEMO_HOLDINGS,
+    funds: DEMO_FUNDS,
+    dividends: DEMO_DIVIDENDS,
+    alerts: DEMO_ALERTS,
+    trades: [],
+  };
+}
+
+export function saveLocalPortfolio(state: LocalPortfolioState): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors in private mode
+  }
+}
+
+export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const d = snap.data();
+      return {
+        uid: user.uid,
+        email: String(d.email ?? user.email ?? 'user@example.com'),
+        displayName: String(d.displayName ?? user.displayName ?? 'Investor'),
+        taxFilerStatus: d.taxFilerStatus === 'NON_FILER' ? 'NON_FILER' : 'FILER',
+        minStockTarget: Number(d.minStockTarget ?? 10),
+        maxStockCap: Number(d.maxStockCap ?? 12),
+      };
+    }
+
+    const profile: UserProfile = {
+      uid: user.uid,
+      email: (user.email || 'investor@example.com').slice(0, 200),
+      displayName: (user.displayName || 'PSX Investor').slice(0, 120),
+      taxFilerStatus: 'FILER',
+      minStockTarget: 10,
+      maxStockCap: 12,
+    };
+
+    await setDoc(ref, {
+      ...profile,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return profile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateCloudUserSettings(
+  uid: string,
+  updates: Pick<UserProfile, 'taxFilerStatus' | 'minStockTarget' | 'maxStockCap' | 'displayName'>,
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      displayName: updates.displayName.slice(0, 120),
+      taxFilerStatus: updates.taxFilerStatus,
+      minStockTarget: Math.max(1, Math.min(30, Math.round(updates.minStockTarget))),
+      maxStockCap: Math.max(1, Math.min(30, Math.round(updates.maxStockCap))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchCloudPortfolio(uid: string): Promise<{
+  portfolios: PortfolioAccount[];
+  holdings: PsxHolding[];
+  funds: FundAccount[];
+  dividends: DividendRecord[];
+  alerts: PriceAlert[];
+  trades: TradeTransaction[];
+}> {
+  try {
+    const [portfoliosSnap, holdingsSnap, fundsSnap, divSnap, alertSnap, tradesSnap] =
+      await Promise.all([
+        getDocs(
+          query(collection(db, `users/${uid}/portfolios`), where('ownerId', '==', uid), limit(50)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/holdings`), where('ownerId', '==', uid), limit(150)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/funds`), where('ownerId', '==', uid), limit(100)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/dividends`), where('ownerId', '==', uid), limit(150)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/alerts`), where('ownerId', '==', uid), limit(100)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/trades`), where('ownerId', '==', uid), limit(200)),
+        ),
+      ]);
+
+    let portfolios = portfoliosSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        ownerId: String(data.ownerId ?? uid),
+        name: String(data.name ?? 'Main Shariah Portfolio'),
+        description: String(data.description ?? ''),
+        createdAt:
+          typeof data.createdAt === 'string'
+            ? data.createdAt
+            : new Date().toISOString(),
+      } satisfies PortfolioAccount;
+    });
+
+    if (portfolios.length === 0) {
+      const defaultAccount: PortfolioAccount = {
+        id: DEFAULT_PORTFOLIO_ID,
+        ownerId: uid,
+        name: 'Main Shariah Portfolio',
+        description: 'Core KMI-30 equities, PQFT Low-Risk Shariah, and Mahaana VPS',
+        createdAt: new Date().toISOString(),
+      };
+      await upsertCloudPortfolio(uid, defaultAccount, true);
+      portfolios = [defaultAccount];
+    }
+
+    return {
+      portfolios,
+      holdings: holdingsSnap.docs.map((d) => d.data() as PsxHolding),
+      funds: fundsSnap.docs.map((d) => d.data() as FundAccount),
+      dividends: divSnap.docs.map((d) => d.data() as DividendRecord),
+      alerts: alertSnap.docs.map((d) => d.data() as PriceAlert),
+      trades: tradesSnap.docs.map((d) => d.data() as TradeTransaction),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
+  }
+}
+
+export async function upsertCloudPortfolio(
+  uid: string,
+  portfolio: PortfolioAccount,
+  isNew: boolean,
+): Promise<void> {
+  const id = sanitizeId(portfolio.id);
+  const path = `users/${uid}/portfolios/${id}`;
+  const ref = doc(db, `users/${uid}/portfolios`, id);
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        id,
+        ownerId: uid,
+        name: portfolio.name.trim().slice(0, 80) || 'Untitled Portfolio',
+        description: portfolio.description.trim().slice(0, 200),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        name: portfolio.name.trim().slice(0, 80) || 'Untitled Portfolio',
+        description: portfolio.description.trim().slice(0, 200),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudPortfolioCascade(
+  uid: string,
+  portfolioId: string,
+  childIds: {
+    holdingIds: string[];
+    fundIds: string[];
+    dividendIds: string[];
+    alertIds: string[];
+    tradeIds: string[];
+  },
+): Promise<void> {
+  const cleanPortfolioId = sanitizeId(portfolioId);
+  const path = `users/${uid}/portfolios/${cleanPortfolioId}`;
+  try {
+    const refs = [
+      doc(db, `users/${uid}/portfolios`, cleanPortfolioId),
+      ...childIds.holdingIds.map((id) => doc(db, `users/${uid}/holdings`, sanitizeId(id))),
+      ...childIds.fundIds.map((id) => doc(db, `users/${uid}/funds`, sanitizeId(id))),
+      ...childIds.dividendIds.map((id) => doc(db, `users/${uid}/dividends`, sanitizeId(id))),
+      ...childIds.alertIds.map((id) => doc(db, `users/${uid}/alerts`, sanitizeId(id))),
+      ...childIds.tradeIds.map((id) => doc(db, `users/${uid}/trades`, sanitizeId(id))),
+    ];
+
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of refs.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function seedSamplePortfolioToCloud(
+  uid: string,
+  portfolioId = DEFAULT_PORTFOLIO_ID,
+): Promise<void> {
+  const cleanPortfolioId = sanitizeId(portfolioId);
+  const batch = writeBatch(db);
+  try {
+    for (const h of DEMO_HOLDINGS.slice(0, 10)) {
+      const id = sanitizeId(
+        cleanPortfolioId === DEFAULT_PORTFOLIO_ID ? h.id : `${h.id}_${cleanPortfolioId}`,
+      );
+      batch.set(doc(db, `users/${uid}/holdings`, id), {
+        ...h,
+        id,
+        ownerId: uid,
+        portfolioId: cleanPortfolioId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (const f of DEMO_FUNDS) {
+      const id = sanitizeId(
+        cleanPortfolioId === DEFAULT_PORTFOLIO_ID ? f.id : `${f.id}_${cleanPortfolioId}`,
+      );
+      batch.set(doc(db, `users/${uid}/funds`, id), {
+        ...f,
+        id,
+        ownerId: uid,
+        portfolioId: cleanPortfolioId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (const d of DEMO_DIVIDENDS) {
+      const id = sanitizeId(
+        cleanPortfolioId === DEFAULT_PORTFOLIO_ID ? d.id : `${d.id}_${cleanPortfolioId}`,
+      );
+      batch.set(doc(db, `users/${uid}/dividends`, id), {
+        ...d,
+        id,
+        ownerId: uid,
+        portfolioId: cleanPortfolioId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (const a of DEMO_ALERTS) {
+      const id = sanitizeId(
+        cleanPortfolioId === DEFAULT_PORTFOLIO_ID ? a.id : `${a.id}_${cleanPortfolioId}`,
+      );
+      batch.set(doc(db, `users/${uid}/alerts`, id), {
+        ...a,
+        id,
+        ownerId: uid,
+        portfolioId: cleanPortfolioId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+export async function upsertCloudHolding(
+  uid: string,
+  holding: PsxHolding,
+  isNew: boolean,
+): Promise<void> {
+  const id = sanitizeId(holding.id);
+  const portfolioId = sanitizeId(holding.portfolioId || DEFAULT_PORTFOLIO_ID);
+  const path = `users/${uid}/holdings/${id}`;
+  const ref = doc(db, `users/${uid}/holdings`, id);
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        id,
+        ownerId: uid,
+        portfolioId,
+        symbol: holding.symbol.toUpperCase().slice(0, 16),
+        name: holding.name.slice(0, 140),
+        sector: holding.sector.slice(0, 80),
+        shariahCategory: holding.shariahCategory.slice(0, 80),
+        shares: Math.max(0.01, Number(holding.shares)),
+        avgCost: Math.max(0, Number(holding.avgCost)),
+        currentPrice: Math.max(0, Number(holding.currentPrice)),
+        isKmi30: Boolean(holding.isKmi30),
+        source: holding.source,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        shares: Math.max(0.01, Number(holding.shares)),
+        avgCost: Math.max(0, Number(holding.avgCost)),
+        currentPrice: Math.max(0, Number(holding.currentPrice)),
+        sector: holding.sector.slice(0, 80),
+        shariahCategory: holding.shariahCategory.slice(0, 80),
+        isKmi30: Boolean(holding.isKmi30),
+        source: holding.source,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudHolding(uid: string, holdingId: string): Promise<void> {
+  const id = sanitizeId(holdingId);
+  const path = `users/${uid}/holdings/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/holdings`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boolean): Promise<void> {
+  const id = sanitizeId(fund.id);
+  const portfolioId = sanitizeId(fund.portfolioId || DEFAULT_PORTFOLIO_ID);
+  const path = `users/${uid}/funds/${id}`;
+  const ref = doc(db, `users/${uid}/funds`, id);
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        id,
+        ownerId: uid,
+        portfolioId,
+        provider: fund.provider,
+        fundName: fund.fundName.slice(0, 140),
+        accountType: fund.accountType,
+        riskProfile: fund.riskProfile,
+        units: Math.max(0, Number(fund.units)),
+        nav: Math.max(0, Number(fund.nav)),
+        investedAmount: Math.max(0, Number(fund.investedAmount)),
+        currentValue: Math.max(0, Number(fund.currentValue)),
+        lastUpdatedSource: fund.lastUpdatedSource,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        fundName: fund.fundName.slice(0, 140),
+        provider: fund.provider,
+        accountType: fund.accountType,
+        riskProfile: fund.riskProfile,
+        units: Math.max(0, Number(fund.units)),
+        nav: Math.max(0, Number(fund.nav)),
+        investedAmount: Math.max(0, Number(fund.investedAmount)),
+        currentValue: Math.max(0, Number(fund.currentValue)),
+        lastUpdatedSource: fund.lastUpdatedSource,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudFund(uid: string, fundId: string): Promise<void> {
+  const id = sanitizeId(fundId);
+  const path = `users/${uid}/funds/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/funds`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertCloudDividend(
+  uid: string,
+  record: DividendRecord,
+  isNew: boolean,
+): Promise<void> {
+  const id = sanitizeId(record.id);
+  const portfolioId = sanitizeId(record.portfolioId || DEFAULT_PORTFOLIO_ID);
+  const path = `users/${uid}/dividends/${id}`;
+  const ref = doc(db, `users/${uid}/dividends`, id);
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        id,
+        ownerId: uid,
+        portfolioId,
+        symbol: record.symbol.toUpperCase().slice(0, 16),
+        exDate: record.exDate.slice(0, 24),
+        payoutDate: record.payoutDate.slice(0, 24),
+        dps: Math.max(0, Number(record.dps)),
+        sharesHeld: Math.max(0.01, Number(record.sharesHeld)),
+        grossAmount: Math.max(0, Number(record.grossAmount)),
+        whtRate: Math.max(0, Math.min(1, Number(record.whtRate))),
+        netAmount: Math.max(0, Number(record.netAmount)),
+        status: record.status,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        dps: Math.max(0, Number(record.dps)),
+        sharesHeld: Math.max(0.01, Number(record.sharesHeld)),
+        grossAmount: Math.max(0, Number(record.grossAmount)),
+        whtRate: Math.max(0, Math.min(1, Number(record.whtRate))),
+        netAmount: Math.max(0, Number(record.netAmount)),
+        status: record.status,
+        exDate: record.exDate.slice(0, 24),
+        payoutDate: record.payoutDate.slice(0, 24),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudDividend(uid: string, dividendId: string): Promise<void> {
+  const id = sanitizeId(dividendId);
+  const path = `users/${uid}/dividends/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/dividends`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertCloudAlert(uid: string, alert: PriceAlert, isNew: boolean): Promise<void> {
+  const id = sanitizeId(alert.id);
+  const portfolioId = sanitizeId(alert.portfolioId || DEFAULT_PORTFOLIO_ID);
+  const path = `users/${uid}/alerts/${id}`;
+  const ref = doc(db, `users/${uid}/alerts`, id);
+  try {
+    if (isNew) {
+      await setDoc(ref, {
+        id,
+        ownerId: uid,
+        portfolioId,
+        symbol: alert.symbol.toUpperCase().slice(0, 24),
+        alertType: alert.alertType,
+        threshold: Math.max(0, Number(alert.threshold)),
+        isActive: Boolean(alert.isActive),
+        note: alert.note.slice(0, 240),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        alertType: alert.alertType,
+        threshold: Math.max(0, Number(alert.threshold)),
+        isActive: Boolean(alert.isActive),
+        note: alert.note.slice(0, 240),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudAlert(uid: string, alertId: string): Promise<void> {
+  const id = sanitizeId(alertId);
+  const path = `users/${uid}/alerts/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/alerts`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function recordCloudTrade(uid: string, trade: TradeTransaction): Promise<void> {
+  const id = sanitizeId(trade.id);
+  const path = `users/${uid}/trades/${id}`;
+  const ref = doc(db, `users/${uid}/trades`, id);
+  try {
+    await setDoc(ref, {
+      id,
+      ownerId: uid,
+      portfolioId: sanitizeId(trade.portfolioId || DEFAULT_PORTFOLIO_ID),
+      symbol: trade.symbol.toUpperCase().slice(0, 16),
+      side: trade.side,
+      shares: Math.max(0.0001, Number(trade.shares)),
+      price: Math.max(0.01, Number(trade.price)),
+      totalAmount: Math.max(0, Number(trade.totalAmount)),
+      realizedPnl: Number(trade.realizedPnl),
+      tradeDate: trade.tradeDate.slice(0, 24),
+      note: trade.note.slice(0, 200),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudTrade(uid: string, tradeId: string): Promise<void> {
+  const id = sanitizeId(tradeId);
+  const path = `users/${uid}/trades/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/trades`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

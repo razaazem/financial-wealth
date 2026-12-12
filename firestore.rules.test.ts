@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const rules = fs.readFileSync('firestore.rules', 'utf8');
+
+test('rules enforce default deny and strict owner isolation', () => {
+  assert.match(rules, /match \/\{document=\*\*\} \{\s*allow read, write: if false;/);
+  assert.match(rules, /allow list: if false;/);
+  assert.match(rules, /request\.auth\.token\.email_verified == true/);
+  assert.match(rules, /isValidPortfolioAccount\(incoming\(\), userId, portfolioId\)/);
+  assert.match(rules, /isValidPsxHolding\(incoming\(\), userId, holdingId\)/);
+  assert.match(rules, /isValidFundAccount\(incoming\(\), userId, fundId\)/);
+  assert.match(rules, /isValidDividendRecord\(incoming\(\), userId, dividendId\)/);
+  assert.match(rules, /isValidPriceAlert\(incoming\(\), userId, alertId\)/);
+  assert.match(rules, /isValidTradeTransaction\(incoming\(\), userId, tradeId\)/);
+  assert.match(rules, /data\.side in \['BUY', 'SELL'\]/);
+  assert.match(rules, /incoming\(\)\.updatedAt == request\.time/);
+});

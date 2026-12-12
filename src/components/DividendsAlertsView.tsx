@@ -1,0 +1,531 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import { Bell, CheckCircle2, PauseCircle, Plus, Trash2 } from 'lucide-react';
+import type {
+  AlertType,
+  DividendRecord,
+  DividendStatus,
+  EvaluatedAlert,
+  Kmi30Stock,
+  PriceAlert,
+  PsxHolding,
+  TaxFilerStatus,
+} from '../types/portfolio';
+import {
+  calculateDividendTax,
+  computeMonthlyDividendSeries,
+  formatPkr,
+} from '../utils/portfolioMath';
+import { MonthlyDividendBarChart } from './PortfolioCharts';
+
+interface DividendsAlertsViewProps {
+  dividends: DividendRecord[];
+  evaluatedAlerts: EvaluatedAlert[];
+  holdings: PsxHolding[];
+  kmi30Universe: Kmi30Stock[];
+  taxFilerStatus: TaxFilerStatus;
+  onChangeFilerStatus: (status: TaxFilerStatus) => void;
+  onAddDividend: (record: Omit<DividendRecord, 'id' | 'ownerId'>) => Promise<void>;
+  onMarkDividendReceived: (record: DividendRecord) => Promise<void>;
+  onDeleteDividend: (id: string) => Promise<void>;
+  onAddAlert: (alert: Omit<PriceAlert, 'id' | 'ownerId'>) => Promise<void>;
+  onToggleAlert: (alert: PriceAlert) => Promise<void>;
+  onDeleteAlert: (id: string) => Promise<void>;
+}
+
+const ALERT_TYPE_LABELS: Record<AlertType, string> = {
+  PRICE_ABOVE: 'Price Above (PKR)',
+  PRICE_BELOW: 'Price Below (PKR)',
+  YIELD_ABOVE: 'Dividend Yield >= (%)',
+  HOLDING_CAP: 'Distinct Stock Cap',
+};
+
+export function DividendsAlertsView({
+  dividends,
+  evaluatedAlerts,
+  holdings,
+  kmi30Universe,
+  taxFilerStatus,
+  onChangeFilerStatus,
+  onAddDividend,
+  onMarkDividendReceived,
+  onDeleteDividend,
+  onAddAlert,
+  onToggleAlert,
+  onDeleteAlert,
+}: DividendsAlertsViewProps) {
+  // Dividend form state
+  const [divSymbol, setDivSymbol] = useState(holdings[0]?.symbol ?? 'MEBL');
+  const [dps, setDps] = useState('7.00');
+  const [divShares, setDivShares] = useState(String(holdings[0]?.shares ?? 500));
+  const [exDate, setExDate] = useState('2026-12-20');
+  const [payoutDate, setPayoutDate] = useState('2026-12-30');
+  const [divStatus, setDivStatus] = useState<DividendStatus>('UPCOMING');
+  const [divError, setDivError] = useState<string | null>(null);
+
+  // Alert form state
+  const [alertSymbol, setAlertSymbol] = useState('MEBL');
+  const [alertType, setAlertType] = useState<AlertType>('PRICE_ABOVE');
+  const [threshold, setThreshold] = useState('250');
+  const [note, setNote] = useState('');
+  const [alertError, setAlertError] = useState<string | null>(null);
+
+  const previewTax = calculateDividendTax(Number(dps) || 0, Number(divShares) || 0, taxFilerStatus);
+
+  function handleSymbolSelect(nextSym: string) {
+    setDivSymbol(nextSym);
+    const held = holdings.find((h) => h.symbol === nextSym);
+    if (held) {
+      setDivShares(String(held.shares));
+    }
+  }
+
+  async function handleAddDividendSubmit(e: FormEvent) {
+    e.preventDefault();
+    setDivError(null);
+    const parsedDps = Number(dps);
+    const parsedShares = Number(divShares);
+    if (!Number.isFinite(parsedDps) || parsedDps <= 0) {
+      setDivError('DPS must be greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedShares) || parsedShares <= 0) {
+      setDivError('Shares held must be greater than 0.');
+      return;
+    }
+    const tax = calculateDividendTax(parsedDps, parsedShares, taxFilerStatus);
+    await onAddDividend({
+      symbol: divSymbol.trim().toUpperCase(),
+      exDate,
+      payoutDate,
+      dps: parsedDps,
+      sharesHeld: parsedShares,
+      grossAmount: tax.grossAmount,
+      whtRate: tax.whtRate,
+      netAmount: tax.netAmount,
+      status: divStatus,
+    });
+    setDps('');
+  }
+
+  async function handleAddAlertSubmit(e: FormEvent) {
+    e.preventDefault();
+    setAlertError(null);
+    const parsedThreshold = Number(threshold);
+    if (!Number.isFinite(parsedThreshold) || parsedThreshold <= 0) {
+      setAlertError('Enter a valid positive threshold.');
+      return;
+    }
+    const sym = alertType === 'HOLDING_CAP' ? 'PORTFOLIO' : alertSymbol.trim().toUpperCase();
+    await onAddAlert({
+      symbol: sym,
+      alertType,
+      threshold: parsedThreshold,
+      isActive: true,
+      note: note.trim() || `${ALERT_TYPE_LABELS[alertType]} ${parsedThreshold}`,
+    });
+    setNote('');
+  }
+
+  const receivedTotal = dividends
+    .filter((d) => d.status === 'RECEIVED')
+    .reduce((s, d) => s + d.netAmount, 0);
+  const upcomingTotal = dividends
+    .filter((d) => d.status === 'UPCOMING')
+    .reduce((s, d) => s + d.netAmount, 0);
+
+  const monthlyDividendSeries = useMemo(
+    () => computeMonthlyDividendSeries(dividends),
+    [dividends],
+  );
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+      {/* Left: Dividend Tracker */}
+      <section className="xl:col-span-7 space-y-6">
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Dividend Ledger & WHT Calculator
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Received Net: <span className="font-mono tabular-nums">{formatPkr(receivedTotal)}</span> ·
+                Upcoming Net: <span className="font-mono tabular-nums">{formatPkr(upcomingTotal)}</span>
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => onChangeFilerStatus('FILER')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  taxFilerStatus === 'FILER'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Filer (15% WHT)
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeFilerStatus('NON_FILER')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  taxFilerStatus === 'NON_FILER'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Non-Filer (30% WHT)
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddDividendSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div>
+              <label htmlFor="div-symbol" className="block text-xs font-medium text-slate-700 mb-1">
+                Stock Ticker
+              </label>
+              <select
+                id="div-symbol"
+                value={divSymbol}
+                onChange={(e) => handleSymbolSelect(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
+              >
+                {kmi30Universe.map((s) => (
+                  <option key={s.symbol} value={s.symbol}>
+                    {s.symbol}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="div-dps" className="block text-xs font-medium text-slate-700 mb-1">
+                DPS (PKR / Share)
+              </label>
+              <input
+                id="div-dps"
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={dps}
+                onChange={(e) => setDps(e.target.value)}
+                className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="div-shares" className="block text-xs font-medium text-slate-700 mb-1">
+                Shares Held
+              </label>
+              <input
+                id="div-shares"
+                type="number"
+                step="1"
+                min="1"
+                value={divShares}
+                onChange={(e) => setDivShares(e.target.value)}
+                className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="div-exdate" className="block text-xs font-medium text-slate-700 mb-1">
+                Ex-Dividend Date
+              </label>
+              <input
+                id="div-exdate"
+                type="date"
+                value={exDate}
+                onChange={(e) => setExDate(e.target.value)}
+                className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="div-payout" className="block text-xs font-medium text-slate-700 mb-1">
+                Payout Date
+              </label>
+              <input
+                id="div-payout"
+                type="date"
+                value={payoutDate}
+                onChange={(e) => setPayoutDate(e.target.value)}
+                className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="div-status" className="block text-xs font-medium text-slate-700 mb-1">
+                Status
+              </label>
+              <select
+                id="div-status"
+                value={divStatus}
+                onChange={(e) => setDivStatus(e.target.value as DividendStatus)}
+                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="UPCOMING">Upcoming</option>
+                <option value="RECEIVED">Received</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="text-xs text-slate-600 font-mono tabular-nums">
+                Gross {formatPkr(previewTax.grossAmount)} · WHT{' '}
+                {(previewTax.whtRate * 100).toFixed(0)}% · Net Payout{' '}
+                <span className="font-semibold text-slate-900">
+                  {formatPkr(previewTax.netAmount)}
+                </span>
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Log Dividend</span>
+              </button>
+            </div>
+          </form>
+
+          {divError && (
+            <p role="alert" className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {divError}
+            </p>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-6">
+          <MonthlyDividendBarChart data={monthlyDividendSeries} />
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-4">Ticker</th>
+                  <th className="py-3 px-4">Ex / Payout</th>
+                  <th className="py-3 px-4 text-right">DPS</th>
+                  <th className="py-3 px-4 text-right">Gross</th>
+                  <th className="py-3 px-4 text-right">Net Payout</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {dividends.map((d) => (
+                  <tr key={d.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4 font-semibold text-slate-900">
+                      {d.symbol}
+                      <div className="text-xs font-normal text-slate-500 font-mono tabular-nums">
+                        {d.sharesHeld.toLocaleString()} sh
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 text-xs font-mono tabular-nums text-slate-600">
+                      <div>Ex: {d.exDate}</div>
+                      <div>Pay: {d.payoutDate}</div>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      {d.dps.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                      {formatPkr(d.grossAmount)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-emerald-800">
+                      {formatPkr(d.netAmount)}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-medium">
+                      {d.status === 'RECEIVED' ? (
+                        <span className="text-emerald-800">Received</span>
+                      ) : (
+                        <span className="text-amber-700">Upcoming</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      {d.status === 'UPCOMING' && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkDividendReceived(d)}
+                          className="px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 rounded mr-1"
+                        >
+                          Mark Received
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Delete ${d.symbol} dividend`}
+                        onClick={() => onDeleteDividend(d.id)}
+                        className="p-1.5 text-slate-500 hover:text-red-700 rounded hover:bg-red-50"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {/* Right: Customizable Alerts Engine */}
+      <section className="xl:col-span-5 space-y-6">
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Customizable Price & Cap Alerts
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Evaluated continuously against live DPS PSX quotes
+              </p>
+            </div>
+            <Bell className="w-4 h-4 text-slate-500" aria-hidden="true" />
+          </div>
+
+          <form onSubmit={handleAddAlertSubmit} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="alert-type" className="block text-xs font-medium text-slate-700 mb-1">
+                  Rule Type
+                </label>
+                <select
+                  id="alert-type"
+                  value={alertType}
+                  onChange={(e) => setAlertType(e.target.value as AlertType)}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="PRICE_ABOVE">Price Above (PKR)</option>
+                  <option value="PRICE_BELOW">Price Below (PKR)</option>
+                  <option value="YIELD_ABOVE">Dividend Yield &ge; (%)</option>
+                  <option value="HOLDING_CAP">Stock Count Cap</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="alert-symbol" className="block text-xs font-medium text-slate-700 mb-1">
+                  Ticker
+                </label>
+                <select
+                  id="alert-symbol"
+                  disabled={alertType === 'HOLDING_CAP'}
+                  value={alertType === 'HOLDING_CAP' ? 'PORTFOLIO' : alertSymbol}
+                  onChange={(e) => setAlertSymbol(e.target.value)}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-100"
+                >
+                  {alertType === 'HOLDING_CAP' ? (
+                    <option value="PORTFOLIO">PORTFOLIO</option>
+                  ) : (
+                    kmi30Universe.map((s) => (
+                      <option key={s.symbol} value={s.symbol}>
+                        {s.symbol} (PKR {s.price.toFixed(2)})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="alert-threshold" className="block text-xs font-medium text-slate-700 mb-1">
+                  Threshold Value
+                </label>
+                <input
+                  id="alert-threshold"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={threshold}
+                  onChange={(e) => setThreshold(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="alert-note" className="block text-xs font-medium text-slate-700 mb-1">
+                  Note (Optional)
+                </label>
+                <input
+                  id="alert-note"
+                  type="text"
+                  placeholder="e.g. Trim above target"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            {alertError && (
+              <p role="alert" className="text-xs font-medium text-red-700">
+                {alertError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="w-full h-10 px-4 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 inline-flex items-center justify-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Create Alert Rule</span>
+            </button>
+          </form>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+          {evaluatedAlerts.map((ea) => (
+            <div key={ea.alert.id} className="p-4 flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <span>{ea.alert.symbol}</span>
+                  <span className="text-xs font-normal text-slate-500">
+                    · {ALERT_TYPE_LABELS[ea.alert.alertType]}
+                  </span>
+                </div>
+                <p
+                  className={`text-xs font-medium ${
+                    ea.triggered
+                      ? 'text-amber-800'
+                      : ea.alert.isActive
+                        ? 'text-emerald-800'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {ea.triggered ? 'Triggered: ' : ea.alert.isActive ? 'Watching: ' : 'Paused: '}
+                  {ea.reason}
+                </p>
+                {ea.alert.note && (
+                  <p className="text-xs text-slate-500 truncate">{ea.alert.note}</p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label={`${ea.alert.isActive ? 'Pause' : 'Activate'} ${ea.alert.symbol} alert`}
+                  onClick={() => onToggleAlert(ea.alert)}
+                  className="p-2 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+                >
+                  {ea.alert.isActive ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <PauseCircle className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${ea.alert.symbol} alert`}
+                  onClick={() => onDeleteAlert(ea.alert.id)}
+                  className="p-2 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
+                >
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}

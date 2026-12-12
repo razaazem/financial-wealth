@@ -1,0 +1,8 @@
+{
+  "name": "Mizan PSX & Shariah Wealth Tracker",
+  "description": "Real-time PSX KMI-30 stock portfolio, Shariah diversification, dividend & alert tracker, and PQFT/Mahaana mutual fund & retirement wealth console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

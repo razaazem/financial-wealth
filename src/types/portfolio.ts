@@ -1,0 +1,382 @@
+export type TaxFilerStatus = 'FILER' | 'NON_FILER';
+
+export type HoldingSource = 'MANUAL' | 'INVESTIFY_SNAP' | 'INVESTIFY_CSV' | 'SCREENER';
+
+export type FundProvider = 'PQFT' | 'MAHAANA' | 'OTHER';
+
+export type FundAccountType = 'MUTUAL_FUND' | 'RETIREMENT_VPS';
+
+export type FundRiskProfile = 'LOW_RISK_SHARIAH' | 'BALANCED_SHARIAH' | 'EQUITY_SHARIAH';
+
+export type FundUpdateSource = 'MANUAL' | 'SNAP_UPLOAD' | 'MUFAP_SYNC';
+
+export type DividendStatus = 'UPCOMING' | 'RECEIVED';
+
+export type AlertType = 'PRICE_ABOVE' | 'PRICE_BELOW' | 'YIELD_ABOVE' | 'HOLDING_CAP';
+
+export type ShariahIndexMembership = 'KMI_30' | 'KSE_100_SHARIAH';
+
+export interface FinancialRatios {
+  peRatio: number;
+  eps: number;
+  pbRatio: number;
+  roePct: number;
+  roaPct: number;
+  dividendYieldPct: number;
+  payoutRatioPct: number;
+  debtToEquity: number;
+  currentRatio: number;
+  marketCapBln: number;
+}
+
+export interface ShariahScreening {
+  debtToAssetsPct: number; // Must be < 37%
+  nonCompliantInvPct: number; // Must be < 33%
+  nonCompliantIncomePct: number; // Must be < 5%
+  illiquidAssetsPct: number; // Must be >= 25%
+  charityPurificationPct: number; // % of dividend to purify
+  compliantStatus: 'KMI-30 Compliant' | 'KSE-100 Shariah' | 'Shariah Screened';
+}
+
+export interface Kmi30Stock {
+  symbol: string;
+  name: string;
+  sector: string;
+  shariahCategory: string;
+  indexMembership: ShariahIndexMembership;
+  psxIndexWeightPct: number;
+  price: number;
+  change: number;
+  changePct: number;
+  volume: number;
+  high52w: number;
+  low52w: number;
+  lastDps: number;
+  nextExDate: string;
+  ratios: FinancialRatios;
+  shariahScreening: ShariahScreening;
+}
+
+export interface PortfolioAccount {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  createdAt: string;
+}
+
+export type TradeSide = 'BUY' | 'SELL';
+
+export interface TradeTransaction {
+  id: string;
+  ownerId: string;
+  portfolioId: string;
+  symbol: string;
+  side: TradeSide;
+  shares: number;
+  price: number;
+  totalAmount: number;
+  realizedPnl: number;
+  tradeDate: string;
+  note: string;
+}
+
+export interface PsxHolding {
+  id: string;
+  ownerId: string;
+  portfolioId?: string;
+  symbol: string;
+  name: string;
+  sector: string;
+  shariahCategory: string;
+  shares: number;
+  avgCost: number;
+  currentPrice: number;
+  isKmi30: boolean;
+  source: HoldingSource;
+}
+
+export interface FundAccount {
+  id: string;
+  ownerId: string;
+  portfolioId?: string;
+  provider: FundProvider;
+  fundName: string;
+  accountType: FundAccountType;
+  riskProfile: FundRiskProfile;
+  units: number;
+  nav: number;
+  investedAmount: number;
+  currentValue: number;
+  lastUpdatedSource: FundUpdateSource;
+}
+
+export interface DividendRecord {
+  id: string;
+  ownerId: string;
+  portfolioId?: string;
+  symbol: string;
+  exDate: string;
+  payoutDate: string;
+  dps: number;
+  sharesHeld: number;
+  grossAmount: number;
+  whtRate: number;
+  netAmount: number;
+  status: DividendStatus;
+}
+
+export interface PriceAlert {
+  id: string;
+  ownerId: string;
+  portfolioId?: string;
+  symbol: string;
+  alertType: AlertType;
+  threshold: number;
+  isActive: boolean;
+  note: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  taxFilerStatus: TaxFilerStatus;
+  minStockTarget: number;
+  maxStockCap: number;
+}
+
+export interface EvaluatedAlert {
+  alert: PriceAlert;
+  triggered: boolean;
+  currentMetricValue: number;
+  reason: string;
+}
+
+export interface ShariahCategorySlice {
+  category: string;
+  marketValue: number;
+  costBasis: number;
+  weightPct: number;
+  stockCount: number;
+  symbols: string[];
+}
+
+export interface PortfolioSummary {
+  totalNetWorth: number;
+  psxMarketValue: number;
+  psxCostBasis: number;
+  psxUnrealizedPnl: number;
+  psxUnrealizedPnlPct: number;
+  fundsTotalValue: number;
+  fundsTotalInvested: number;
+  fundsPnl: number;
+  fundsPnlPct: number;
+  receivedDividendsNet: number;
+  upcomingDividendsNet: number;
+  projectedAnnualDividendNet: number;
+  portfolioDividendYieldPct: number;
+  shariahPurificationDue: number;
+  distinctStockCount: number;
+  stockCapStatus: 'UNDER_TARGET' | 'OPTIMAL_10_12' | 'OVER_CAP';
+}
+
+export interface FundAssetSlice {
+  label: string;
+  pct: number;
+  bucket: 'SUKUK_GOV' | 'ISLAMIC_BANK' | 'CORPORATE_SUKUK' | 'SHARIAH_EQUITY' | 'CASH';
+}
+
+export interface FundTopHolding {
+  name: string;
+  symbol?: string;
+  sector: string;
+  pct: number;
+}
+
+export interface MufapFundNav {
+  fundCode: string;
+  fundName: string;
+  provider: FundProvider;
+  category: string;
+  nav: number;
+  ytdReturnPct: number;
+  validityDate: string;
+  source: 'LIVE_MUFAP' | 'REFERENCE';
+  aumBln?: number;
+  expenseRatioPct?: number;
+  assetAllocation?: FundAssetSlice[];
+  topHoldings?: FundTopHolding[];
+}
+
+export interface MarketSyncStatus {
+  psxSource: 'LIVE_DPS_PSX' | 'REFERENCE_SNAPSHOT';
+  mufapSource: 'LIVE_MUFAP' | 'REFERENCE_SNAPSHOT';
+  lastSyncedAt: string;
+  kmi30IndexPoints: number;
+  kmi30ChangePct: number;
+  kse100IndexPoints?: number;
+  kse100ChangePct?: number;
+}
+
+export interface ExtractedHoldingDraft {
+  symbol: string;
+  name?: string;
+  shares: number;
+  avgCost: number;
+  currentPrice?: number;
+}
+
+export interface ExtractedFundDraft {
+  provider: FundProvider;
+  fundName: string;
+  accountType: FundAccountType;
+  riskProfile: FundRiskProfile;
+  units: number;
+  nav: number;
+  investedAmount: number;
+  currentValue: number;
+}
+
+export interface ExtractedNavUpdate {
+  provider: FundProvider;
+  fundName: string;
+  nav: number;
+  validityDate?: string;
+}
+
+export type SnapshotHoldingSyncMode = 'SYNC_SNAPSHOT' | 'ADD_SHARES';
+
+export interface SnapshotExtractionResponse {
+  snapshotType: 'INVESTIFY_PSX' | 'MUFAP_FUNDS' | 'PQFT_MUTUAL_FUND' | 'MAHAANA_RETIREMENT' | 'MIXED';
+  summaryNote: string;
+  holdings: ExtractedHoldingDraft[];
+  funds: ExtractedFundDraft[];
+  navUpdates?: ExtractedNavUpdate[];
+}
+
+export interface SectorClusterStock {
+  holding: PsxHolding;
+  quote?: Kmi30Stock;
+  livePrice: number;
+  marketValue: number;
+  weightPct: number;
+  peRatio: number;
+  eps: number;
+  roePct: number;
+  dividendYieldPct: number;
+  debtToAssetsPct: number;
+  nonCompliantIncomePct: number;
+  charityPurificationPct: number;
+  annualPurificationPkr: number;
+  shariahPass: boolean;
+}
+
+export interface SectorComplianceCluster {
+  category: string;
+  marketValue: number;
+  weightPct: number;
+  weightedPe: number;
+  weightedRoePct: number;
+  weightedYieldPct: number;
+  weightedDebtToAssetsPct: number;
+  stocks: SectorClusterStock[];
+}
+
+export interface PortfolioShariahAnalysis {
+  totalEquityValue: number;
+  kmiVerifiedCount: number;
+  nonKmiCount: number;
+  allFourRulesPassCount: number;
+  weightedPe: number;
+  weightedPb: number;
+  weightedRoePct: number;
+  weightedRoaPct: number;
+  weightedYieldPct: number;
+  weightedPayoutPct: number;
+  weightedDebtToEquity: number;
+  weightedCurrentRatio: number;
+  weightedDebtToAssetsPct: number;
+  weightedNonCompliantInvPct: number;
+  weightedNonCompliantIncomePct: number;
+  weightedIlliquidAssetsPct: number;
+  weightedPurificationPct: number;
+  totalAnnualPurificationPkr: number;
+  sectorClusters: SectorComplianceCluster[];
+}
+
+export type RebalanceStrategy =
+  | 'PSX_INDEX_WEIGHT'
+  | 'SECTOR_BALANCED'
+  | 'EQUAL_WEIGHT'
+  | 'DIVIDEND_TILT'
+  | 'CUSTOM';
+
+export type RebalanceAction = 'BUY' | 'TRIM' | 'HOLD';
+
+export interface RebalanceRow {
+  symbol: string;
+  name: string;
+  shariahCategory: string;
+  livePrice: number;
+  currentShares: number;
+  currentValue: number;
+  currentWeightPct: number;
+  psxBenchmarkWeightPct: number;
+  targetWeightPct: number;
+  driftPct: number;
+  targetValue: number;
+  targetShares: number;
+  deltaShares: number;
+  deltaPkr: number;
+  action: RebalanceAction;
+}
+
+export interface RebalancePlanSummary {
+  strategy: RebalanceStrategy;
+  buyOnly: boolean;
+  additionalCashPkr: number;
+  currentEquityTotal: number;
+  projectedEquityTotal: number;
+  totalBuyPkr: number;
+  totalTrimPkr: number;
+  estimatedResidualCash: number;
+  maxDriftPct: number;
+  rows: RebalanceRow[];
+}
+
+export interface DiversificationSuggestion {
+  stock: Kmi30Stock;
+  reason: string;
+  categoryBenchmarkWeightPct: number;
+  portfolioCategoryWeightPct: number;
+  suggestedWeightPct: number;
+}
+
+export type ChartTimeframe = '1M' | '3M' | '6M' | '1Y';
+
+export interface PortfolioSeriesPoint {
+  label: string;
+  portfolioValue: number;
+  benchmarkValue: number;
+  portfolioReturnPct: number;
+  benchmarkReturnPct: number;
+}
+
+export interface MonthlyDividendPoint {
+  monthKey: string;
+  label: string;
+  receivedNet: number;
+  upcomingNet: number;
+  symbols: string[];
+}
+
+export interface LookThroughStockExposure {
+  symbol: string;
+  name: string;
+  directValue: number;
+  fundIndirectValue: number;
+  totalValue: number;
+  combinedWeightPct: number;
+}
+
