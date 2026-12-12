@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_PSX_INDICES,
   KMI30_MAP,
   KMI30_UNIVERSE,
   MUFAP_REFERENCE_FUNDS,
@@ -13,12 +14,15 @@ import {
   calculateDividendTax,
   calculatePortfolioSummary,
   canAddNewStock,
+  computeCapitalDeploymentPlan,
+  computeConsolidatedPortfolioTotals,
   computeMonthlyDividendSeries,
   computeMutualFundLookThrough,
   computePortfolioShariahAnalysis,
   computeRebalancePlan,
   computeShariahCategoryBreakdown,
   computeTargetWeights,
+  detectPendingDividendsForHoldings,
   evaluateAlerts,
   executeStockTrade,
   filterPortfolioRecords,
@@ -26,6 +30,7 @@ import {
   isKmi30RulesPassed,
   parseInvestifyCsv,
   reconcileFundImports,
+  revalueFundsWithMufapNavs,
   suggestDiversificationAdditions,
   summarizeAllPortfolios,
 } from './portfolioMath';
@@ -376,6 +381,223 @@ test('executeStockTrade handles BUY new, BUY merge, partial SELL realized P&L, f
   assert.equal(metrics[1].stockCount, 1);
   assert.ok(metrics[1].psxValue > 100000);
 });
+
+test('revalueFundsWithMufapNavs automatically updates PQFT, Mahaana VPS, and Pension fund NAV & values', () => {
+  const customFunds = [
+    ...DEMO_FUNDS,
+    {
+      id: 'demo_mtpf_eq',
+      ownerId: 'demo',
+      provider: 'OTHER' as const,
+      fundName: 'Meezan Tahaffuz Pension Fund (VPS - Equity Sub-Fund)',
+      accountType: 'RETIREMENT_VPS' as const,
+      riskProfile: 'EQUITY_SHARIAH' as const,
+      units: 100,
+      nav: 1100.0,
+      investedAmount: 100000,
+      currentValue: 110000,
+      lastUpdatedSource: 'MANUAL' as const,
+    },
+  ];
+  const updatedMufap = MUFAP_REFERENCE_FUNDS.map((f) => {
+    if (f.fundCode === 'PQIIF') return { ...f, nav: 112.5 };
+    if (f.fundCode === 'MAHAANA_VPS_MM') return { ...f, nav: 124.0 };
+    if (f.fundCode === 'MTPF_EQ') return { ...f, nav: 1250.0 };
+    return f;
+  });
+
+  const res = revalueFundsWithMufapNavs(customFunds, updatedMufap);
+  assert.equal(res.updatedFunds.length, 3);
+
+  const pqft = res.nextFunds.find((f) => f.id === 'demo_pqft_lowrisk');
+  assert.equal(pqft?.nav, 112.5);
+  assert.equal(pqft?.currentValue, Number((pqft!.units * 112.5).toFixed(2)));
+  assert.equal(pqft?.lastUpdatedSource, 'MUFAP_SYNC');
+
+  const mtpf = res.nextFunds.find((f) => f.id === 'demo_mtpf_eq');
+  assert.equal(mtpf?.nav, 1250.0);
+  assert.equal(mtpf?.currentValue, 125000);
+  assert.equal(mtpf?.lastUpdatedSource, 'MUFAP_SYNC');
+});
+
+test('detectPendingDividendsForHoldings creates PENDING_CONFIRMATION payouts excluded from totals until confirmed', () => {
+  let seq = 0;
+  const detected = detectPendingDividendsForHoldings({
+    holdings: DEMO_HOLDINGS,
+    dividends: DEMO_DIVIDENDS,
+    announcements: [
+      {
+        symbol: 'MEBL',
+        dps: 7.5,
+        exDate: '2026-12-22',
+        payoutDate: '2027-01-05',
+        title: 'MEBL Interim Cash Dividend',
+        source: 'LIVE_DPS_PSX',
+      },
+      {
+        symbol: 'OGDC',
+        dps: 3.25,
+        exDate: '2026-12-18', // already in DEMO_DIVIDENDS
+        payoutDate: '2026-12-30',
+        title: 'OGDC Existing Dividend',
+        source: 'PSX_SCHEDULE',
+      },
+      {
+        symbol: 'EFERT',
+        dps: 6.0,
+        exDate: '2026-12-24',
+        payoutDate: '2027-01-08',
+        title: 'EFERT Dismissed Dividend',
+        source: 'PSX_SCHEDULE',
+      },
+    ],
+    taxFilerStatus: 'FILER',
+    ownerId: 'demo',
+    portfolioId: 'default',
+    dismissedKeys: new Set(['default:EFERT:2026-12-24']),
+    generateId: (p) => `${p}_${++seq}`,
+  });
+
+  // Only MEBL should be staged (OGDC exists, EFERT dismissed)
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].symbol, 'MEBL');
+  assert.equal(detected[0].status, 'PENDING_CONFIRMATION');
+  assert.equal(detected[0].grossAmount, 850 * 7.5);
+  assert.equal(detected[0].netAmount, Number((850 * 7.5 * 0.85).toFixed(2)));
+
+  // Summary and monthly bar chart must ignore PENDING_CONFIRMATION until user confirms
+  const baseSummary = calculatePortfolioSummary(
+    DEMO_HOLDINGS,
+    DEMO_FUNDS,
+    DEMO_DIVIDENDS,
+    KMI30_MAP,
+    'FILER',
+  );
+  const pendingSummary = calculatePortfolioSummary(
+    DEMO_HOLDINGS,
+    DEMO_FUNDS,
+    [...DEMO_DIVIDENDS, ...detected],
+    KMI30_MAP,
+    'FILER',
+  );
+  assert.equal(pendingSummary.upcomingDividendsNet, baseSummary.upcomingDividendsNet);
+  assert.equal(pendingSummary.receivedDividendsNet, baseSummary.receivedDividendsNet);
+  assert.equal(
+    computeMonthlyDividendSeries([...DEMO_DIVIDENDS, ...detected]).length,
+    computeMonthlyDividendSeries(DEMO_DIVIDENDS).length,
+  );
+});
+
+test('generatePortfolioPerformanceSeries populates multi-index comparison benchmarks across all 5 PSX indices', () => {
+  const perf = generatePortfolioPerformanceSeries(
+    DEMO_HOLDINGS,
+    DEMO_FUNDS,
+    KMI30_MAP,
+    251583.33,
+    '6M',
+    DEFAULT_PSX_INDICES,
+  );
+  assert.equal(perf.length, 12);
+  const last = perf[perf.length - 1];
+  for (const code of ['KMI30', 'KSE100', 'KMIALLSHR', 'ALLSHR', 'PSXDIV20'] as const) {
+    assert.ok(last.indexValues && Number.isFinite(last.indexValues[code]));
+    assert.ok(last.indexReturnsPct && Number.isFinite(last.indexReturnsPct[code]));
+  }
+  assert.ok(last.indexReturnsPct!.PSXDIV20 > last.indexReturnsPct!.ALLSHR);
+});
+
+test('computeCapitalDeploymentPlan splits PKR 200,000 across Emergency Fund, Cash Reserve, and exact PSX shares', () => {
+  const smartPlan = computeCapitalDeploymentPlan({
+    holdings: DEMO_HOLDINGS,
+    funds: DEMO_FUNDS,
+    universeMap: KMI30_MAP,
+    portfolioFreeCash: 120000,
+    newMoneyPkr: 200000,
+    strategy: 'PSX_INDEX_WEIGHT',
+    buyOnly: true,
+    allocationMode: 'SMART_ANALYSIS',
+  });
+
+  // Emergency Fund gap exists (~680k target vs 500k PQFT) and Cash Cushion gap exists (~207k vs 120k)
+  assert.ok(smartPlan.emergencyFundAddPkr > 0, 'Should recommend Emergency Fund top-up');
+  assert.ok(smartPlan.totalCashReserveAddPkr > 0, 'Should recommend Cash Reserve top-up');
+  assert.ok(smartPlan.actualEquityInvestedPkr > 100000, 'Should allocate majority to underweight PSX stocks');
+
+  // Exact PKR conservation down to the rupee
+  const conserved = Number(
+    (
+      smartPlan.emergencyFundAddPkr +
+      smartPlan.totalCashReserveAddPkr +
+      smartPlan.actualEquityInvestedPkr
+    ).toFixed(2),
+  );
+  assert.equal(conserved, 200000);
+
+  // Every rebalance row has accurate idealTargetValue & currentValue + deltaPkr === targetValue
+  for (const row of smartPlan.rebalancePlan.rows) {
+    assert.ok(row.idealTargetValue > 0);
+    assert.equal(Number((row.currentValue + row.deltaPkr).toFixed(2)), row.targetValue);
+  }
+
+  // Equity-only mode deploys nearly all 200,000 via greedy residual sweep
+  const equityOnly = computeCapitalDeploymentPlan({
+    holdings: DEMO_HOLDINGS,
+    funds: DEMO_FUNDS,
+    universeMap: KMI30_MAP,
+    portfolioFreeCash: 120000,
+    newMoneyPkr: 200000,
+    strategy: 'PSX_INDEX_WEIGHT',
+    buyOnly: true,
+    allocationMode: 'EQUITY_ONLY',
+  });
+  assert.equal(equityOnly.emergencyFundAddPkr, 0);
+  assert.ok(equityOnly.actualEquityInvestedPkr >= 198000);
+  assert.equal(
+    Number((equityOnly.actualEquityInvestedPkr + equityOnly.totalCashReserveAddPkr).toFixed(2)),
+    200000,
+  );
+});
+
+test('computeConsolidatedPortfolioTotals aggregates Long-Term, Trading/Swing, and Full Free Cash', () => {
+  const metrics = summarizeAllPortfolios(
+    [
+      {
+        id: 'default',
+        ownerId: 'demo',
+        name: 'Core Long-Term',
+        description: '',
+        strategyType: 'LONG_TERM',
+        freeCash: 120000,
+        createdAt: '2026-01-01',
+      },
+      {
+        id: 'swing_1',
+        ownerId: 'demo',
+        name: 'Swing Account',
+        description: '',
+        strategyType: 'TRADING_SWING',
+        freeCash: 85000,
+        createdAt: '2026-01-02',
+      },
+    ],
+    DEMO_HOLDINGS,
+    DEMO_FUNDS,
+    KMI30_MAP,
+  );
+
+  const consolidated = computeConsolidatedPortfolioTotals(metrics);
+  assert.equal(consolidated.totalFreeCashAllPortfolios, 205000);
+  assert.equal(consolidated.byStrategy.LONG_TERM.count, 1);
+  assert.equal(consolidated.byStrategy.LONG_TERM.freeCash, 120000);
+  assert.equal(consolidated.byStrategy.TRADING_SWING.count, 1);
+  assert.equal(consolidated.byStrategy.TRADING_SWING.freeCash, 85000);
+  assert.equal(
+    Number((consolidated.totalInvestedAssets + consolidated.totalFreeCashAllPortfolios).toFixed(2)),
+    consolidated.totalWealthAllPortfolios,
+  );
+});
+
+
 
 
 

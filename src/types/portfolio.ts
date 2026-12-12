@@ -10,7 +10,7 @@ export type FundRiskProfile = 'LOW_RISK_SHARIAH' | 'BALANCED_SHARIAH' | 'EQUITY_
 
 export type FundUpdateSource = 'MANUAL' | 'SNAP_UPLOAD' | 'MUFAP_SYNC';
 
-export type DividendStatus = 'UPCOMING' | 'RECEIVED';
+export type DividendStatus = 'PENDING_CONFIRMATION' | 'UPCOMING' | 'RECEIVED';
 
 export type AlertType = 'PRICE_ABOVE' | 'PRICE_BELOW' | 'YIELD_ABOVE' | 'HOLDING_CAP';
 
@@ -57,11 +57,15 @@ export interface Kmi30Stock {
   shariahScreening: ShariahScreening;
 }
 
+export type PortfolioStrategyType = 'LONG_TERM' | 'TRADING_SWING' | 'DIVIDEND_INCOME' | 'RETIREMENT';
+
 export interface PortfolioAccount {
   id: string;
   ownerId: string;
   name: string;
   description: string;
+  strategyType?: PortfolioStrategyType;
+  freeCash?: number;
   createdAt: string;
 }
 
@@ -164,6 +168,8 @@ export interface ShariahCategorySlice {
 
 export interface PortfolioSummary {
   totalNetWorth: number;
+  freeCash: number;
+  totalWealthInclCash: number;
   psxMarketValue: number;
   psxCostBasis: number;
   psxUnrealizedPnl: number;
@@ -209,6 +215,26 @@ export interface MufapFundNav {
   topHoldings?: FundTopHolding[];
 }
 
+export type PsxIndexCode = 'KMI30' | 'KSE100' | 'KMIALLSHR' | 'ALLSHR' | 'PSXDIV20';
+
+export interface PsxIndexQuote {
+  code: PsxIndexCode;
+  name: string;
+  points: number;
+  changePct: number;
+  ytdReturnPct: number;
+  color: string;
+}
+
+export interface DividendAnnouncement {
+  symbol: string;
+  dps: number;
+  exDate: string;
+  payoutDate: string;
+  title: string;
+  source: 'LIVE_DPS_PSX' | 'PSX_SCHEDULE';
+}
+
 export interface MarketSyncStatus {
   psxSource: 'LIVE_DPS_PSX' | 'REFERENCE_SNAPSHOT';
   mufapSource: 'LIVE_MUFAP' | 'REFERENCE_SNAPSHOT';
@@ -217,6 +243,7 @@ export interface MarketSyncStatus {
   kmi30ChangePct: number;
   kse100IndexPoints?: number;
   kse100ChangePct?: number;
+  indices?: PsxIndexQuote[];
 }
 
 export interface ExtractedHoldingDraft {
@@ -325,6 +352,7 @@ export interface RebalanceRow {
   psxBenchmarkWeightPct: number;
   targetWeightPct: number;
   driftPct: number;
+  idealTargetValue: number;
   targetValue: number;
   targetShares: number;
   deltaShares: number;
@@ -345,6 +373,33 @@ export interface RebalancePlanSummary {
   rows: RebalanceRow[];
 }
 
+export type CapitalAllocationMode = 'SMART_ANALYSIS' | 'EQUITY_ONLY';
+
+export interface CapitalDeploymentPlan {
+  newMoneyPkr: number;
+  allocationMode: CapitalAllocationMode;
+  totalPortfolioWealthBefore: number;
+  totalPortfolioWealthAfter: number;
+  currentLiquidEmergencyPkr: number;
+  recommendedEmergencyTargetPkr: number;
+  emergencyShortfallPkr: number;
+  emergencyFundAddPkr: number;
+  emergencyFundAddPct: number;
+  emergencyReason: string;
+  currentFreeCashPkr: number;
+  recommendedCashCushionPkr: number;
+  cashShortfallPkr: number;
+  plannedCashReserveAddPkr: number;
+  roundingResidualCashPkr: number;
+  totalCashReserveAddPkr: number;
+  cashReserveAddPct: number;
+  cashReason: string;
+  targetEquityDeployPkr: number;
+  actualEquityInvestedPkr: number;
+  equityDeployPct: number;
+  rebalancePlan: RebalancePlanSummary;
+}
+
 export interface DiversificationSuggestion {
   stock: Kmi30Stock;
   reason: string;
@@ -361,6 +416,8 @@ export interface PortfolioSeriesPoint {
   benchmarkValue: number;
   portfolioReturnPct: number;
   benchmarkReturnPct: number;
+  indexValues?: Record<PsxIndexCode, number>;
+  indexReturnsPct?: Record<PsxIndexCode, number>;
 }
 
 export interface MonthlyDividendPoint {

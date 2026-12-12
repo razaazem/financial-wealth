@@ -4,11 +4,18 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { GoogleGenAI, Type } from '@google/genai';
 import * as cheerio from 'cheerio';
-import { KMI30_UNIVERSE, MUFAP_REFERENCE_FUNDS } from './src/data/kmi30Universe.ts';
+import {
+  DEFAULT_PSX_INDICES,
+  KMI30_UNIVERSE,
+  MUFAP_REFERENCE_FUNDS,
+} from './src/data/kmi30Universe.ts';
 import type {
+  DividendAnnouncement,
   Kmi30Stock,
   MarketSyncStatus,
   MufapFundNav,
+  PsxIndexCode,
+  PsxIndexQuote,
   SnapshotExtractionResponse,
 } from './src/types/portfolio.ts';
 
@@ -18,6 +25,7 @@ interface CachedMarketData {
   fetchedAt: number;
   stocks: Kmi30Stock[];
   mufapFunds: MufapFundNav[];
+  dividendAnnouncements: DividendAnnouncement[];
   status: MarketSyncStatus;
 }
 
@@ -51,6 +59,13 @@ async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<string> 
   }
 }
 
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 async function syncPsxLiveQuotes(): Promise<{
   quotesMap: Map<
     string,
@@ -63,6 +78,7 @@ async function syncPsxLiveQuotes(): Promise<{
       volume: number;
     }
   >;
+  indices: PsxIndexQuote[];
   kmi30Points: number;
   kmi30ChangePct: number;
   kse100Points: number;
@@ -80,10 +96,9 @@ async function syncPsxLiveQuotes(): Promise<{
       volume: number;
     }
   >();
-  let kmi30Points = 251583.33;
-  let kmi30ChangePct = 0.1;
-  let kse100Points = 152840.0;
-  let kse100ChangePct = 0.25;
+  const indexMap = new Map<PsxIndexCode, PsxIndexQuote>(
+    DEFAULT_PSX_INDICES.map((item) => [item.code, { ...item }]),
+  );
   let isLive = false;
 
   try {
@@ -131,16 +146,34 @@ async function syncPsxLiveQuotes(): Promise<{
     $('table tbody tr').each((_, row) => {
       const cells = $(row).find('td');
       if (cells.length >= 6) {
-        const idxCode = $(cells[0]).text().trim().toUpperCase();
-        // Columns: Index | High | Low | Current | Change | % Change
+        const idxCodeRaw = $(cells[0]).text().trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
         const pts = parseNumber($(cells[3]).attr('data-order') || $(cells[3]).text());
         const pct = parseNumber($(cells[5]).attr('data-order') || $(cells[5]).text());
-        if (idxCode === 'KMI30' || idxCode === 'KMI-30') {
-          if (pts !== null && pts > 1000) kmi30Points = Number(pts.toFixed(2));
-          if (pct !== null && Math.abs(pct) <= 25) kmi30ChangePct = Number(pct.toFixed(2));
-        } else if (idxCode === 'KSE100' || idxCode === 'KSE-100') {
-          if (pts !== null && pts > 1000) kse100Points = Number(pts.toFixed(2));
-          if (pct !== null && Math.abs(pct) <= 25) kse100ChangePct = Number(pct.toFixed(2));
+
+        const matchedCode: PsxIndexCode | null =
+          idxCodeRaw === 'KMI30'
+            ? 'KMI30'
+            : idxCodeRaw === 'KSE100'
+              ? 'KSE100'
+              : idxCodeRaw === 'KMIALLSHR'
+                ? 'KMIALLSHR'
+                : idxCodeRaw === 'ALLSHR'
+                  ? 'ALLSHR'
+                  : idxCodeRaw === 'PSXDIV20'
+                    ? 'PSXDIV20'
+                    : null;
+
+        if (matchedCode) {
+          const existing = indexMap.get(matchedCode);
+          if (existing) {
+            if (pts !== null && pts > 1000) {
+              existing.points = Number(pts.toFixed(2));
+            }
+            if (pct !== null && Math.abs(pct) <= 25) {
+              existing.changePct = Number(pct.toFixed(2));
+            }
+            indexMap.set(matchedCode, existing);
+          }
         }
       }
     });
@@ -148,7 +181,19 @@ async function syncPsxLiveQuotes(): Promise<{
     // Keep reference index snapshot
   }
 
-  return { quotesMap, kmi30Points, kmi30ChangePct, kse100Points, kse100ChangePct, isLive };
+  const indices = Array.from(indexMap.values());
+  const kmi30 = indexMap.get('KMI30')!;
+  const kse100 = indexMap.get('KSE100')!;
+
+  return {
+    quotesMap,
+    indices,
+    kmi30Points: kmi30.points,
+    kmi30ChangePct: kmi30.changePct,
+    kse100Points: kse100.points,
+    kse100ChangePct: kse100.changePct,
+    isLive,
+  };
 }
 
 async function syncMufapLiveNavs(): Promise<{
@@ -186,11 +231,41 @@ async function syncMufapLiveNavs(): Promise<{
           } else if (fundNameText.includes('mahaana') && fundNameText.includes('cash')) {
             navMap.set('MICF', { nav, ytdReturnPct: ytd, validityDate });
             isLive = true;
+          } else if (fundNameText.includes('mahaana') && fundNameText.includes('etf')) {
+            navMap.set('MIIETF', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
           } else if (fundNameText.includes('mahaana') && fundNameText.includes('money market')) {
             navMap.set('MAHAANA_VPS_MM', { nav, ytdReturnPct: ytd, validityDate });
             isLive = true;
           } else if (fundNameText.includes('mahaana') && fundNameText.includes('equity')) {
             navMap.set('MAHAANA_VPS_EQ', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
+          } else if (fundNameText.includes('meezan islamic fund')) {
+            navMap.set('MIF', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
+          } else if (fundNameText.includes('meezan cash fund')) {
+            navMap.set('MCF', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
+          } else if (fundNameText.includes('nbp islamic stock fund')) {
+            navMap.set('NBP_ISF', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
+          } else if (
+            fundNameText.includes('meezan tahaffuz pension') &&
+            fundNameText.includes('money market')
+          ) {
+            navMap.set('MTPF_MM', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
+          } else if (
+            fundNameText.includes('meezan tahaffuz pension') &&
+            fundNameText.includes('equity')
+          ) {
+            navMap.set('MTPF_EQ', { nav, ytdReturnPct: ytd, validityDate });
+            isLive = true;
+          } else if (
+            fundNameText.includes('nbp islamic pension') &&
+            fundNameText.includes('money market')
+          ) {
+            navMap.set('NBP_IPF_MM', { nav, ytdReturnPct: ytd, validityDate });
             isLive = true;
           }
         }
@@ -201,6 +276,68 @@ async function syncMufapLiveNavs(): Promise<{
   }
 
   return { navMap, isLive };
+}
+
+async function syncPsxDividendAnnouncements(
+  stocks: Kmi30Stock[],
+): Promise<DividendAnnouncement[]> {
+  const announcements: DividendAnnouncement[] = [];
+  const seen = new Set<string>();
+
+  try {
+    const html = await fetchWithTimeout('https://dps.psx.com.pk/payouts', 5000);
+    const $ = cheerio.load(html);
+    $('table tbody tr').each((_, row) => {
+      const cells = $(row).find('td');
+      if (cells.length >= 4) {
+        const symbol = $(cells[0]).text().trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        const payoutText = $(cells[1]).text().trim() + ' ' + $(cells[2]).text().trim();
+        const dateText = $(cells[3]).text().trim();
+        const cashMatch = payoutText.match(/(\d+(?:\.\d+)?)\s*%\s*\(?D|Cash\s*Dividend\s*(\d+(?:\.\d+)?)%/i);
+        const pctVal = cashMatch ? Number(cashMatch[1] || cashMatch[2]) : null;
+        if (symbol && pctVal !== null && pctVal > 0) {
+          const dps = Number(((pctVal / 100) * 10).toFixed(2));
+          const parsedDate = /\d{4}-\d{2}-\d{2}/.test(dateText)
+            ? dateText.match(/\d{4}-\d{2}-\d{2}/)![0]
+            : new Date().toISOString().slice(0, 10);
+          const key = `${symbol}:${parsedDate}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            announcements.push({
+              symbol,
+              dps,
+              exDate: parsedDate,
+              payoutDate: addDaysIso(parsedDate, 14),
+              title: `${symbol} PSX Cash Dividend (${pctVal}%)`,
+              source: 'LIVE_DPS_PSX',
+            });
+          }
+        }
+      }
+    });
+  } catch {
+    // Fallback to upcoming dividend calendar below
+  }
+
+  // Merge upcoming payout calendar from tracked PSX Shariah stocks
+  for (const s of stocks) {
+    if (s.lastDps > 0 && s.nextExDate) {
+      const key = `${s.symbol}:${s.nextExDate}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const interimDps = Number(Math.max(1, s.lastDps / 4).toFixed(2));
+      announcements.push({
+        symbol: s.symbol,
+        dps: interimDps,
+        exDate: s.nextExDate,
+        payoutDate: addDaysIso(s.nextExDate, 14),
+        title: `${s.symbol} Quarterly Shariah Cash Dividend`,
+        source: 'PSX_SCHEDULE',
+      });
+    }
+  }
+
+  return announcements;
 }
 
 async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMarketData> {
@@ -262,10 +399,13 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
     };
   });
 
+  const dividendAnnouncements = await syncPsxDividendAnnouncements(mergedStocks);
+
   const snapshot: CachedMarketData = {
     fetchedAt: Date.now(),
     stocks: mergedStocks,
     mufapFunds: mergedFunds,
+    dividendAnnouncements,
     status: {
       psxSource: psxRes.isLive ? 'LIVE_DPS_PSX' : 'REFERENCE_SNAPSHOT',
       mufapSource: mufapRes.isLive ? 'LIVE_MUFAP' : 'REFERENCE_SNAPSHOT',
@@ -274,6 +414,7 @@ async function getMergedMarketSnapshot(forceRefresh = false): Promise<CachedMark
       kmi30ChangePct: psxRes.kmi30ChangePct,
       kse100IndexPoints: psxRes.kse100Points,
       kse100ChangePct: psxRes.kse100ChangePct,
+      indices: psxRes.indices,
     },
   };
 
@@ -299,6 +440,7 @@ async function startServer() {
       res.json({
         stocks: data.stocks,
         mufapFunds: data.mufapFunds,
+        dividendAnnouncements: data.dividendAnnouncements,
         status: data.status,
       });
     } catch (err) {

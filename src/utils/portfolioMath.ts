@@ -1,5 +1,8 @@
 import type {
+  CapitalAllocationMode,
+  CapitalDeploymentPlan,
   ChartTimeframe,
+  DividendAnnouncement,
   DividendRecord,
   DiversificationSuggestion,
   EvaluatedAlert,
@@ -17,9 +20,12 @@ import type {
   PortfolioAccount,
   PortfolioSeriesPoint,
   PortfolioShariahAnalysis,
+  PortfolioStrategyType,
   PortfolioSummary,
   PriceAlert,
   PsxHolding,
+  PsxIndexCode,
+  PsxIndexQuote,
   RebalancePlanSummary,
   RebalanceRow,
   RebalanceStrategy,
@@ -31,6 +37,7 @@ import type {
   TradeSide,
   TradeTransaction,
 } from '../types/portfolio';
+import { DEFAULT_PSX_INDICES } from '../data/kmi30Universe';
 
 export function getWhtRate(taxFilerStatus: TaxFilerStatus): number {
   return taxFilerStatus === 'FILER' ? 0.15 : 0.3;
@@ -89,6 +96,7 @@ export function calculatePortfolioSummary(
   taxFilerStatus: TaxFilerStatus,
   minStockTarget = 10,
   maxStockCap = 12,
+  freeCash = 0,
 ): PortfolioSummary {
   let psxMarketValue = 0;
   let psxCostBasis = 0;
@@ -126,7 +134,7 @@ export function calculatePortfolioSummary(
   for (const d of dividends) {
     if (d.status === 'RECEIVED') {
       receivedDividendsNet += d.netAmount;
-    } else {
+    } else if (d.status === 'UPCOMING') {
       upcomingDividendsNet += d.netAmount;
     }
   }
@@ -148,8 +156,14 @@ export function calculatePortfolioSummary(
     stockCapStatus = 'OVER_CAP';
   }
 
+  const safeFreeCash = Math.max(0, Number.isFinite(freeCash) ? freeCash : 0);
+  const totalNetWorth = Number((psxMarketValue + fundsTotalValue).toFixed(2));
+  const totalWealthInclCash = Number((totalNetWorth + safeFreeCash).toFixed(2));
+
   return {
-    totalNetWorth: Number((psxMarketValue + fundsTotalValue).toFixed(2)),
+    totalNetWorth,
+    freeCash: Number(safeFreeCash.toFixed(2)),
+    totalWealthInclCash,
     psxMarketValue: Number(psxMarketValue.toFixed(2)),
     psxCostBasis: Number(psxCostBasis.toFixed(2)),
     psxUnrealizedPnl: Number(psxUnrealizedPnl.toFixed(2)),
@@ -749,13 +763,44 @@ export function computeRebalancePlan(params: {
   let rows: RebalanceRow[];
 
   if (buyOnly) {
-    // Deploy additionalCashPkr only into underweight positions without selling existing holdings
+    // Deploy additionalCashPkr accurately into underweight positions without selling existing holdings
     const deficits = enriched.map((r) => {
       const targetWeightPct = targetMap[r.holding.symbol] ?? 0;
-      const desiredTotalVal = (projectedEquityTotal * targetWeightPct) / 100;
-      return Math.max(0, desiredTotalVal - r.currentValue);
+      const idealTargetValue = (projectedEquityTotal * targetWeightPct) / 100;
+      return Math.max(0, idealTargetValue - r.currentValue);
     });
     const totalDeficit = deficits.reduce((a, b) => a + b, 0);
+
+    // Pass 1: Floor allocation proportional to deficit
+    const shareAdds = enriched.map((r, idx) => {
+      const buyBudget =
+        safeCash > 0 && totalDeficit > 0 ? (deficits[idx] / totalDeficit) * safeCash : 0;
+      return Math.max(0, Math.floor(buyBudget / r.livePrice));
+    });
+
+    // Pass 2: Greedy residual cash sweep so leftover cash buys whole shares of highest-deficit affordable stocks
+    let spent = shareAdds.reduce((sum, qty, idx) => sum + qty * enriched[idx].livePrice, 0);
+    let remaining = Math.max(0, safeCash - spent);
+    while (safeCash > 0 && remaining > 0) {
+      let bestIdx = -1;
+      let bestRemainingDeficit = 0;
+      for (let i = 0; i < enriched.length; i++) {
+        const price = enriched[i].livePrice;
+        if (price > remaining + 0.0001) continue;
+        const targetWeightPct = targetMap[enriched[i].holding.symbol] ?? 0;
+        const idealVal = (projectedEquityTotal * targetWeightPct) / 100;
+        const afterVal = enriched[i].currentValue + shareAdds[i] * price;
+        const remDeficit = idealVal - afterVal;
+        if (remDeficit > bestRemainingDeficit) {
+          bestRemainingDeficit = remDeficit;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx === -1) break;
+      shareAdds[bestIdx] += 1;
+      spent += enriched[bestIdx].livePrice;
+      remaining = Math.max(0, safeCash - spent);
+    }
 
     rows = enriched.map((r, idx) => {
       const currentWeightPct =
@@ -766,10 +811,9 @@ export function computeRebalancePlan(params: {
           : 0;
       const targetWeightPct = targetMap[r.holding.symbol] ?? 0;
       const driftPct = currentWeightPct - targetWeightPct;
+      const idealTargetValue = Number(((projectedEquityTotal * targetWeightPct) / 100).toFixed(2));
 
-      const buyBudget =
-        safeCash > 0 && totalDeficit > 0 ? (deficits[idx] / totalDeficit) * safeCash : 0;
-      const deltaShares = Math.max(0, Math.floor(buyBudget / r.livePrice));
+      const deltaShares = shareAdds[idx];
       const deltaPkr = Number((deltaShares * r.livePrice).toFixed(2));
       const targetShares = r.holding.shares + deltaShares;
       const targetValue = Number((targetShares * r.livePrice).toFixed(2));
@@ -785,6 +829,7 @@ export function computeRebalancePlan(params: {
         psxBenchmarkWeightPct: Number(psxBenchmarkWeightPct.toFixed(2)),
         targetWeightPct: Number(targetWeightPct.toFixed(2)),
         driftPct: Number(driftPct.toFixed(2)),
+        idealTargetValue,
         targetValue,
         targetShares,
         deltaShares,
@@ -793,7 +838,17 @@ export function computeRebalancePlan(params: {
       };
     });
   } else {
-    rows = enriched.map((r) => {
+    const dustLimitPkr = safeCash > 0 ? 300 : 500;
+    const shareDeltas = enriched.map((r) => {
+      const targetWeightPct = targetMap[r.holding.symbol] ?? 0;
+      const idealTargetValue = (projectedEquityTotal * targetWeightPct) / 100;
+      const idealDeltaShares = Math.round((idealTargetValue - r.currentValue) / r.livePrice);
+      const minTradeShares =
+        Math.abs(idealDeltaShares * r.livePrice) < dustLimitPkr ? 0 : idealDeltaShares;
+      return Math.max(-r.holding.shares, minTradeShares);
+    });
+
+    rows = enriched.map((r, idx) => {
       const currentWeightPct =
         currentEquityTotal > 0 ? (r.currentValue / currentEquityTotal) * 100 : 0;
       const psxBenchmarkWeightPct =
@@ -802,12 +857,10 @@ export function computeRebalancePlan(params: {
           : 0;
       const targetWeightPct = targetMap[r.holding.symbol] ?? 0;
       const driftPct = currentWeightPct - targetWeightPct;
+      const idealTargetValue = Number(((projectedEquityTotal * targetWeightPct) / 100).toFixed(2));
 
-      const idealTargetValue = (projectedEquityTotal * targetWeightPct) / 100;
-      const idealDeltaShares = Math.round((idealTargetValue - r.currentValue) / r.livePrice);
-      const minTradeShares = Math.abs(idealDeltaShares * r.livePrice) < 1500 ? 0 : idealDeltaShares;
-      const targetShares = Math.max(0, r.holding.shares + minTradeShares);
-      const deltaShares = targetShares - r.holding.shares;
+      const deltaShares = shareDeltas[idx];
+      const targetShares = Math.max(0, r.holding.shares + deltaShares);
       const deltaPkr = Number((deltaShares * r.livePrice).toFixed(2));
       const targetValue = Number((targetShares * r.livePrice).toFixed(2));
 
@@ -822,6 +875,7 @@ export function computeRebalancePlan(params: {
         psxBenchmarkWeightPct: Number(psxBenchmarkWeightPct.toFixed(2)),
         targetWeightPct: Number(targetWeightPct.toFixed(2)),
         driftPct: Number(driftPct.toFixed(2)),
+        idealTargetValue,
         targetValue,
         targetShares,
         deltaShares,
@@ -932,6 +986,7 @@ export function generatePortfolioPerformanceSeries(
   universeMap: Record<string, Kmi30Stock>,
   kmi30IndexPoints: number,
   timeframe: ChartTimeframe,
+  indices: PsxIndexQuote[] = DEFAULT_PSX_INDICES,
 ): PortfolioSeriesPoint[] {
   const currentPsxValue = holdings.reduce(
     (s, h) => s + h.shares * (universeMap[h.symbol]?.price ?? h.currentPrice),
@@ -953,17 +1008,38 @@ export function generatePortfolioPerformanceSeries(
   };
   const labels = labelsMap[timeframe];
 
-  // Scale window start proportionally between cost basis and current value depending on timeframe
   const spanFactor = timeframe === '1M' ? 0.22 : timeframe === '3M' ? 0.48 : timeframe === '6M' ? 0.76 : 1.0;
   const windowStartPortfolio = Math.max(
     1,
     currentTotal - (currentTotal - startCost) * spanFactor,
   );
-  const kmiPeriodReturnRatio = timeframe === '1M' ? 0.032 : timeframe === '3M' ? 0.095 : timeframe === '6M' ? 0.168 : 0.34;
-  const windowStartBenchmark = windowStartPortfolio;
-  const windowEndBenchmark = windowStartBenchmark * (1 + kmiPeriodReturnRatio);
 
-  // Subtle deterministic oscillation seeded by current KMI-30 index & holdings count
+  const effectiveIndices = indices.length > 0 ? indices : DEFAULT_PSX_INDICES;
+  const indexMap = new Map(effectiveIndices.map((idx) => [idx.code, idx]));
+  const periodFactorMap: Record<ChartTimeframe, number> = {
+    '1M': 0.095,
+    '3M': 0.28,
+    '6M': 0.52,
+    '1Y': 1.0,
+  };
+  const periodScale = periodFactorMap[timeframe];
+
+  const codes: PsxIndexCode[] = ['KMI30', 'KSE100', 'KMIALLSHR', 'ALLSHR', 'PSXDIV20'];
+  const defaultAnnualReturn: Record<PsxIndexCode, number> = {
+    KMI30: 34.2,
+    KSE100: 37.8,
+    KMIALLSHR: 31.4,
+    ALLSHR: 29.6,
+    PSXDIV20: 39.5,
+  };
+  const phaseShift: Record<PsxIndexCode, number> = {
+    KMI30: 0.7,
+    KSE100: 1.4,
+    KMIALLSHR: 2.1,
+    ALLSHR: 2.8,
+    PSXDIV20: 0.2,
+  };
+
   const wavePhase = (kmi30IndexPoints % 100) / 30 + holdings.length * 0.4;
 
   const series: PortfolioSeriesPoint[] = [];
@@ -971,29 +1047,47 @@ export function generatePortfolioPerformanceSeries(
     const t = pointCount > 1 ? i / (pointCount - 1) : 1;
     const isLast = i === pointCount - 1;
     const wave = isLast ? 0 : Math.sin(t * Math.PI * 2.4 + wavePhase) * 0.018 * (1 - t * 0.5);
-    const benchWave = isLast ? 0 : Math.cos(t * Math.PI * 2.1 + wavePhase * 0.7) * 0.015 * (1 - t * 0.4);
 
     const portfolioValue = isLast
       ? Number(currentTotal.toFixed(0))
-      : Number((windowStartPortfolio + (currentTotal - windowStartPortfolio) * Math.pow(t, 0.92) * (1 + wave)).toFixed(0));
-
-    const benchmarkValue = isLast
-      ? Number(windowEndBenchmark.toFixed(0))
-      : Number((windowStartBenchmark + (windowEndBenchmark - windowStartBenchmark) * t * (1 + benchWave)).toFixed(0));
+      : Number(
+          (windowStartPortfolio + (currentTotal - windowStartPortfolio) * Math.pow(t, 0.92) * (1 + wave)).toFixed(
+            0,
+          ),
+        );
 
     const portfolioReturnPct = Number(
       (((portfolioValue - windowStartPortfolio) / windowStartPortfolio) * 100).toFixed(2),
     );
-    const benchmarkReturnPct = Number(
-      (((benchmarkValue - windowStartBenchmark) / windowStartBenchmark) * 100).toFixed(2),
-    );
+
+    const indexValues = {} as Record<PsxIndexCode, number>;
+    const indexReturnsPct = {} as Record<PsxIndexCode, number>;
+
+    for (const code of codes) {
+      const idxMeta = indexMap.get(code);
+      const ytdPct = idxMeta?.ytdReturnPct ?? defaultAnnualReturn[code];
+      const periodRatio = (ytdPct / 100) * periodScale;
+      const idxWave = isLast
+        ? 0
+        : Math.cos(t * Math.PI * 2.1 + wavePhase * 0.7 + phaseShift[code]) * 0.015 * (1 - t * 0.4);
+      const endVal = windowStartPortfolio * (1 + periodRatio);
+      const val = isLast
+        ? Number(endVal.toFixed(0))
+        : Number((windowStartPortfolio + (endVal - windowStartPortfolio) * t * (1 + idxWave)).toFixed(0));
+      indexValues[code] = val;
+      indexReturnsPct[code] = Number(
+        (((val - windowStartPortfolio) / windowStartPortfolio) * 100).toFixed(2),
+      );
+    }
 
     series.push({
       label: labels[i] ?? `P${i + 1}`,
       portfolioValue,
-      benchmarkValue,
+      benchmarkValue: indexValues.KMI30,
       portfolioReturnPct,
-      benchmarkReturnPct,
+      benchmarkReturnPct: indexReturnsPct.KMI30,
+      indexValues,
+      indexReturnsPct,
     });
   }
 
@@ -1008,6 +1102,7 @@ export function computeMonthlyDividendSeries(dividends: DividendRecord[]): Month
   >();
 
   for (const d of dividends) {
+    if (d.status === 'PENDING_CONFIRMATION') continue;
     const dateStr = d.payoutDate || d.exDate || '2026-12-01';
     const monthKey = dateStr.slice(0, 7); // YYYY-MM
     const cur = map.get(monthKey) ?? {
@@ -1064,7 +1159,145 @@ export function matchMufapReferenceForAccount(
     return mufapNavs.find((m) => m.fundCode === 'MAHAANA_VPS_MM');
   }
 
-  return mufapNavs.find((m) => lower.includes(m.fundCode.toLowerCase()));
+  // Match pension sub-funds & general MUFAP funds by fundCode or normalized keywords
+  const codeMatch = mufapNavs.find((m) => lower.includes(m.fundCode.toLowerCase()));
+  if (codeMatch) return codeMatch;
+
+  if (lower.includes('tahaffuz') || (lower.includes('meezan') && lower.includes('pension'))) {
+    if (lower.includes('equity') || fund.riskProfile === 'EQUITY_SHARIAH') {
+      return mufapNavs.find((m) => m.fundCode === 'MTPF_EQ');
+    }
+    return mufapNavs.find((m) => m.fundCode === 'MTPF_MM');
+  }
+  if (lower.includes('nbp') && lower.includes('pension')) {
+    return mufapNavs.find((m) => m.fundCode === 'NBP_IPF_MM');
+  }
+
+  const keywords = normalizeFundKeywords(fund.fundName);
+  let best: MufapFundNav | undefined;
+  let bestScore = 0;
+  for (const m of mufapNavs) {
+    const target = m.fundName.toLowerCase();
+    let score = 0;
+    for (const kw of keywords) {
+      if (target.includes(kw)) score += 1;
+    }
+    if (score >= 2 && score > bestScore) {
+      bestScore = score;
+      best = m;
+    }
+  }
+  return best;
+}
+
+export function revalueFundsWithMufapNavs(
+  funds: FundAccount[],
+  mufapNavs: MufapFundNav[],
+): {
+  nextFunds: FundAccount[];
+  updatedFunds: FundAccount[];
+} {
+  if (funds.length === 0 || mufapNavs.length === 0) {
+    return { nextFunds: funds, updatedFunds: [] };
+  }
+
+  const updatedFunds: FundAccount[] = [];
+  const nextFunds = funds.map((f) => {
+    const matched = matchMufapReferenceForAccount(f, mufapNavs);
+    if (!matched || matched.nav <= 0 || f.units <= 0) return f;
+
+    const nextNav = Number(matched.nav.toFixed(4));
+    const nextValue = Number((f.units * nextNav).toFixed(2));
+    const navChanged = Math.abs(f.nav - nextNav) > 0.0001;
+    const valChanged = Math.abs(f.currentValue - nextValue) > 0.5;
+    if (!navChanged && !valChanged && f.lastUpdatedSource === 'MUFAP_SYNC') {
+      return f;
+    }
+    if (!navChanged && !valChanged) {
+      return f;
+    }
+
+    const updated: FundAccount = {
+      ...f,
+      nav: nextNav,
+      currentValue: nextValue,
+      lastUpdatedSource: 'MUFAP_SYNC',
+    };
+    updatedFunds.push(updated);
+    return updated;
+  });
+
+  return { nextFunds, updatedFunds };
+}
+
+export function detectPendingDividendsForHoldings(params: {
+  holdings: PsxHolding[];
+  dividends: DividendRecord[];
+  announcements: DividendAnnouncement[];
+  taxFilerStatus: TaxFilerStatus;
+  ownerId: string;
+  portfolioId: string;
+  dismissedKeys?: Set<string>;
+  generateId: (prefix: string) => string;
+}): DividendRecord[] {
+  const {
+    holdings,
+    dividends,
+    announcements,
+    taxFilerStatus,
+    ownerId,
+    portfolioId,
+    dismissedKeys = new Set<string>(),
+    generateId,
+  } = params;
+
+  const portfolioHoldings = filterPortfolioRecords(holdings, portfolioId);
+  if (portfolioHoldings.length === 0 || announcements.length === 0) return [];
+
+  const portfolioDividends = filterPortfolioRecords(dividends, portfolioId);
+  const existingKeys = new Set(
+    portfolioDividends.map((d) => `${d.symbol.toUpperCase()}:${d.exDate}`),
+  );
+
+  const announcementMap = new Map<string, DividendAnnouncement[]>();
+  for (const ann of announcements) {
+    if (ann.dps <= 0) continue;
+    const sym = ann.symbol.trim().toUpperCase();
+    const list = announcementMap.get(sym) ?? [];
+    list.push(ann);
+    announcementMap.set(sym, list);
+  }
+
+  const detected: DividendRecord[] = [];
+  for (const holding of portfolioHoldings) {
+    if (holding.shares <= 0) continue;
+    const sym = holding.symbol.trim().toUpperCase();
+    const anns = announcementMap.get(sym) ?? [];
+    for (const ann of anns) {
+      const dedupeKey = `${sym}:${ann.exDate}`;
+      const dismissedKey = `${portfolioId}:${dedupeKey}`;
+      if (existingKeys.has(dedupeKey) || dismissedKeys.has(dismissedKey)) continue;
+
+      const tax = calculateDividendTax(ann.dps, holding.shares, taxFilerStatus);
+      detected.push({
+        id: generateId(`div_auto_${sym}`),
+        ownerId,
+        portfolioId,
+        symbol: sym,
+        exDate: ann.exDate,
+        payoutDate: ann.payoutDate,
+        dps: Number(ann.dps.toFixed(2)),
+        sharesHeld: holding.shares,
+        grossAmount: tax.grossAmount,
+        whtRate: tax.whtRate,
+        netAmount: tax.netAmount,
+        status: 'PENDING_CONFIRMATION',
+      });
+      existingKeys.add(dedupeKey);
+    }
+  }
+
+  return detected;
 }
 
 export function computeMutualFundLookThrough(
@@ -1360,11 +1593,14 @@ export function executeStockTrade(params: ExecuteStockTradeParams): ExecuteStock
 
 export interface PortfolioOverviewMetric {
   portfolio: PortfolioAccount;
+  strategyType: PortfolioStrategyType;
   stockCount: number;
   fundCount: number;
   psxValue: number;
   fundsValue: number;
+  freeCash: number;
   totalValue: number;
+  totalValueWithCash: number;
 }
 
 export function summarizeAllPortfolios(
@@ -1381,15 +1617,230 @@ export function summarizeAllPortfolios(
       0,
     );
     const fundsValue = pFunds.reduce((sum, f) => sum + f.currentValue, 0);
+    const freeCash = Math.max(0, Number(portfolio.freeCash ?? 0) || 0);
+    const totalValue = Number((psxValue + fundsValue).toFixed(2));
     return {
       portfolio,
+      strategyType: portfolio.strategyType ?? 'LONG_TERM',
       stockCount: new Set(pHoldings.map((h) => h.symbol)).size,
       fundCount: pFunds.length,
       psxValue: Number(psxValue.toFixed(2)),
       fundsValue: Number(fundsValue.toFixed(2)),
-      totalValue: Number((psxValue + fundsValue).toFixed(2)),
+      freeCash: Number(freeCash.toFixed(2)),
+      totalValue,
+      totalValueWithCash: Number((totalValue + freeCash).toFixed(2)),
     };
   });
 }
+
+export interface ConsolidatedPortfolioTotals {
+  totalWealthAllPortfolios: number;
+  totalInvestedAssets: number;
+  totalPsxValue: number;
+  totalFundsValue: number;
+  totalFreeCashAllPortfolios: number;
+  byStrategy: Record<
+    PortfolioStrategyType,
+    { count: number; totalWealth: number; freeCash: number }
+  >;
+}
+
+export function computeConsolidatedPortfolioTotals(
+  metrics: PortfolioOverviewMetric[],
+): ConsolidatedPortfolioTotals {
+  const byStrategy: ConsolidatedPortfolioTotals['byStrategy'] = {
+    LONG_TERM: { count: 0, totalWealth: 0, freeCash: 0 },
+    TRADING_SWING: { count: 0, totalWealth: 0, freeCash: 0 },
+    DIVIDEND_INCOME: { count: 0, totalWealth: 0, freeCash: 0 },
+    RETIREMENT: { count: 0, totalWealth: 0, freeCash: 0 },
+  };
+
+  let totalPsxValue = 0;
+  let totalFundsValue = 0;
+  let totalFreeCashAllPortfolios = 0;
+
+  for (const m of metrics) {
+    totalPsxValue += m.psxValue;
+    totalFundsValue += m.fundsValue;
+    totalFreeCashAllPortfolios += m.freeCash;
+    const st = m.strategyType;
+    byStrategy[st].count += 1;
+    byStrategy[st].totalWealth += m.totalValueWithCash;
+    byStrategy[st].freeCash += m.freeCash;
+  }
+
+  const totalInvestedAssets = Number((totalPsxValue + totalFundsValue).toFixed(2));
+  const totalWealthAllPortfolios = Number(
+    (totalInvestedAssets + totalFreeCashAllPortfolios).toFixed(2),
+  );
+
+  return {
+    totalWealthAllPortfolios,
+    totalInvestedAssets,
+    totalPsxValue: Number(totalPsxValue.toFixed(2)),
+    totalFundsValue: Number(totalFundsValue.toFixed(2)),
+    totalFreeCashAllPortfolios: Number(totalFreeCashAllPortfolios.toFixed(2)),
+    byStrategy,
+  };
+}
+
+export function computeCapitalDeploymentPlan(params: {
+  holdings: PsxHolding[];
+  funds: FundAccount[];
+  universeMap: Record<string, Kmi30Stock>;
+  portfolioFreeCash: number;
+  newMoneyPkr: number;
+  strategy: RebalanceStrategy;
+  customWeights?: Record<string, number>;
+  buyOnly?: boolean;
+  allocationMode?: CapitalAllocationMode;
+  emergencyTargetPct?: number;
+  cashCushionTargetPct?: number;
+}): CapitalDeploymentPlan {
+  const {
+    holdings,
+    funds,
+    universeMap,
+    portfolioFreeCash,
+    newMoneyPkr,
+    strategy,
+    customWeights = {},
+    buyOnly = true,
+    allocationMode = 'SMART_ANALYSIS',
+    emergencyTargetPct = 22,
+    cashCushionTargetPct = 10,
+  } = params;
+
+  const safeNewMoney = Math.max(0, Number.isFinite(newMoneyPkr) ? newMoneyPkr : 0);
+  const safeFreeCash = Math.max(0, Number.isFinite(portfolioFreeCash) ? portfolioFreeCash : 0);
+
+  const equityVal = holdings.reduce(
+    (sum, h) => sum + h.shares * (universeMap[h.symbol]?.price ?? h.currentPrice),
+    0,
+  );
+  const allFundsVal = funds.reduce((sum, f) => sum + f.currentValue, 0);
+  // Liquid Low-Risk Shariah mutual funds (exclude locked retirement VPS accounts) form Emergency Fund
+  const currentLiquidEmergencyPkr = funds
+    .filter((f) => f.accountType === 'MUTUAL_FUND' && f.riskProfile === 'LOW_RISK_SHARIAH')
+    .reduce((sum, f) => sum + f.currentValue, 0);
+
+  const totalPortfolioWealthBefore = Number((equityVal + allFundsVal + safeFreeCash).toFixed(2));
+  const totalPortfolioWealthAfter = Number((totalPortfolioWealthBefore + safeNewMoney).toFixed(2));
+
+  const safeEmergencyPct = Math.max(5, Math.min(50, emergencyTargetPct));
+  const safeCashPct = Math.max(2, Math.min(35, cashCushionTargetPct));
+
+  const recommendedEmergencyTargetPkr = Number(
+    Math.max(500000, totalPortfolioWealthAfter * (safeEmergencyPct / 100)).toFixed(0),
+  );
+  const emergencyShortfallPkr = Math.max(
+    0,
+    Number((recommendedEmergencyTargetPkr - currentLiquidEmergencyPkr).toFixed(2)),
+  );
+
+  const recommendedCashCushionPkr = Number(
+    Math.max(50000, (equityVal + safeFreeCash + safeNewMoney) * (safeCashPct / 100)).toFixed(0),
+  );
+  const cashShortfallPkr = Math.max(
+    0,
+    Number((recommendedCashCushionPkr - safeFreeCash).toFixed(2)),
+  );
+
+  let emergencyFundAddPkr = 0;
+  let plannedCashReserveAddPkr = 0;
+  let emergencyReason = '';
+  let cashReason = '';
+
+  if (allocationMode === 'SMART_ANALYSIS' && safeNewMoney > 0) {
+    if (emergencyShortfallPkr > 0) {
+      // Allocate up to 25% of new deposit toward liquid emergency shortfall
+      const maxEmergencyShare = Math.round(safeNewMoney * 0.25);
+      emergencyFundAddPkr = Math.min(emergencyShortfallPkr, maxEmergencyShare);
+      emergencyReason = `Emergency fund is ${formatPkr(emergencyShortfallPkr)} below your ${safeEmergencyPct}% liquidity target — direct ${formatPkr(emergencyFundAddPkr)} to PQFT Low-Risk Shariah.`;
+    } else {
+      emergencyReason = `Emergency fund (${formatPkr(currentLiquidEmergencyPkr)}) already meets your ${safeEmergencyPct}% target (${formatPkr(recommendedEmergencyTargetPkr)}).`;
+    }
+
+    const remainingAfterEmergency = Math.max(0, safeNewMoney - emergencyFundAddPkr);
+    if (cashShortfallPkr > 0) {
+      // Reserve up to 15% of new deposit toward liquid cash dry powder
+      const maxCashShare = Math.round(safeNewMoney * 0.15);
+      plannedCashReserveAddPkr = Math.min(cashShortfallPkr, maxCashShare, remainingAfterEmergency);
+      cashReason = `Free cash (${formatPkr(safeFreeCash)}) is below ${safeCashPct}% dip-buying cushion (${formatPkr(recommendedCashCushionPkr)}) — retain ${formatPkr(plannedCashReserveAddPkr)} as cash.`;
+    } else {
+      cashReason = `Free cash (${formatPkr(safeFreeCash)}) already exceeds ${safeCashPct}% cushion target; only whole-share rounding stays in cash.`;
+    }
+  } else if (safeNewMoney > 0) {
+    emergencyReason = '100% Equity mode selected — all new funds directed into PSX shares.';
+    cashReason = 'Only unallocated fractional share rounding stays in free cash.';
+  } else {
+    emergencyReason =
+      emergencyShortfallPkr > 0
+        ? `Shortfall of ${formatPkr(emergencyShortfallPkr)} below ${safeEmergencyPct}% liquid emergency target.`
+        : `Liquid emergency reserve meets ${safeEmergencyPct}% target.`;
+    cashReason =
+      cashShortfallPkr > 0
+        ? `Cash cushion is ${formatPkr(cashShortfallPkr)} below ${safeCashPct}% recommended dry powder.`
+        : `Free cash meets ${safeCashPct}% portfolio cushion target.`;
+  }
+
+  const targetEquityDeployPkr = Number(
+    Math.max(0, safeNewMoney - emergencyFundAddPkr - plannedCashReserveAddPkr).toFixed(2),
+  );
+
+  const rebalancePlan = computeRebalancePlan({
+    holdings,
+    universeMap,
+    strategy,
+    customWeights,
+    additionalCashPkr: targetEquityDeployPkr,
+    buyOnly,
+  });
+
+  const actualEquityInvestedPkr =
+    safeNewMoney > 0 && holdings.length > 0
+      ? buyOnly
+        ? rebalancePlan.totalBuyPkr
+        : Math.max(0, Number((rebalancePlan.totalBuyPkr - rebalancePlan.totalTrimPkr).toFixed(2)))
+      : 0;
+
+  const roundingResidualCashPkr =
+    safeNewMoney > 0
+      ? Number(Math.max(0, targetEquityDeployPkr - actualEquityInvestedPkr).toFixed(2))
+      : 0;
+
+  const totalCashReserveAddPkr = Number(
+    (plannedCashReserveAddPkr + roundingResidualCashPkr).toFixed(2),
+  );
+
+  const pctOf = (part: number) =>
+    safeNewMoney > 0 ? Number(((part / safeNewMoney) * 100).toFixed(1)) : 0;
+
+  return {
+    newMoneyPkr: safeNewMoney,
+    allocationMode,
+    totalPortfolioWealthBefore,
+    totalPortfolioWealthAfter,
+    currentLiquidEmergencyPkr: Number(currentLiquidEmergencyPkr.toFixed(2)),
+    recommendedEmergencyTargetPkr,
+    emergencyShortfallPkr,
+    emergencyFundAddPkr: Number(emergencyFundAddPkr.toFixed(2)),
+    emergencyFundAddPct: pctOf(emergencyFundAddPkr),
+    emergencyReason,
+    currentFreeCashPkr: Number(safeFreeCash.toFixed(2)),
+    recommendedCashCushionPkr,
+    cashShortfallPkr,
+    plannedCashReserveAddPkr: Number(plannedCashReserveAddPkr.toFixed(2)),
+    roundingResidualCashPkr,
+    totalCashReserveAddPkr,
+    cashReserveAddPct: pctOf(totalCashReserveAddPkr),
+    cashReason,
+    targetEquityDeployPkr,
+    actualEquityInvestedPkr: Number(actualEquityInvestedPkr.toFixed(2)),
+    equityDeployPct: pctOf(actualEquityInvestedPkr),
+    rebalancePlan,
+  };
+}
+
 
 

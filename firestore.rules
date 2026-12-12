@@ -57,12 +57,14 @@ service cloud.firestore {
         'id', 'ownerId', 'name', 'description', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'id', 'ownerId', 'name', 'description', 'createdAt', 'updatedAt'
+        'id', 'ownerId', 'name', 'description', 'strategyType', 'freeCash', 'createdAt', 'updatedAt'
       ])
       && data.id is string && data.id == portfolioId && isValidId(data.id)
       && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
       && data.description is string && data.description.size() <= 200
+      && (!('strategyType' in data) || data.strategyType in ['LONG_TERM', 'TRADING_SWING', 'DIVIDEND_INCOME', 'RETIREMENT'])
+      && (!('freeCash' in data) || (data.freeCash is number && data.freeCash >= 0 && data.freeCash <= 100000000000))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -137,7 +139,7 @@ service cloud.firestore {
       && data.grossAmount is number && data.grossAmount >= 0 && data.grossAmount <= 10000000000
       && data.whtRate is number && data.whtRate >= 0 && data.whtRate <= 1
       && data.netAmount is number && data.netAmount >= 0 && data.netAmount <= 10000000000
-      && data.status in ['UPCOMING', 'RECEIVED']
+      && data.status in ['PENDING_CONFIRMATION', 'UPCOMING', 'RECEIVED']
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -217,7 +219,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'description', 'updatedAt'
+            'name', 'description', 'strategyType', 'freeCash', 'updatedAt'
           ]);
         allow delete: if isVerified() && isOwner(userId) && isValidId(portfolioId) && existing().ownerId == request.auth.uid;
       }

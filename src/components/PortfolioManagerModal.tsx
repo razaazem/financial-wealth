@@ -1,7 +1,25 @@
 import { useState, type FormEvent } from 'react';
 import { Check, FolderPlus, Pencil, Trash2, X } from 'lucide-react';
-import type { PortfolioAccount } from '../types/portfolio';
-import { formatPkr, type PortfolioOverviewMetric } from '../utils/portfolioMath';
+import type { PortfolioAccount, PortfolioStrategyType } from '../types/portfolio';
+import {
+  computeConsolidatedPortfolioTotals,
+  formatPkr,
+  type PortfolioOverviewMetric,
+} from '../utils/portfolioMath';
+
+export const STRATEGY_TYPE_LABELS: Record<PortfolioStrategyType, string> = {
+  LONG_TERM: 'Long-Term Investment',
+  TRADING_SWING: 'Trading / Swing',
+  DIVIDEND_INCOME: 'Dividend Income',
+  RETIREMENT: 'Retirement & Pension',
+};
+
+export const STRATEGY_BADGE_CLASSES: Record<PortfolioStrategyType, string> = {
+  LONG_TERM: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  TRADING_SWING: 'bg-amber-50 text-amber-800 border-amber-200',
+  DIVIDEND_INCOME: 'bg-sky-50 text-sky-800 border-sky-200',
+  RETIREMENT: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+};
 
 interface PortfolioManagerModalProps {
   isOpen: boolean;
@@ -9,8 +27,19 @@ interface PortfolioManagerModalProps {
   activePortfolioId: string;
   portfolioMetrics: PortfolioOverviewMetric[];
   onSelectPortfolio: (portfolioId: string) => void;
-  onCreatePortfolio: (name: string, description: string) => Promise<void>;
-  onRenamePortfolio: (portfolio: PortfolioAccount, nextName: string, nextDescription: string) => Promise<void>;
+  onCreatePortfolio: (
+    name: string,
+    description: string,
+    strategyType: PortfolioStrategyType,
+    freeCash: number,
+  ) => Promise<void>;
+  onRenamePortfolio: (
+    portfolio: PortfolioAccount,
+    nextName: string,
+    nextDescription: string,
+    nextStrategyType: PortfolioStrategyType,
+    nextFreeCash: number,
+  ) => Promise<void>;
   onDeletePortfolio: (portfolioId: string) => Promise<void>;
 }
 
@@ -26,16 +55,22 @@ export function PortfolioManagerModal({
 }: PortfolioManagerModalProps) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [strategyType, setStrategyType] = useState<PortfolioStrategyType>('LONG_TERM');
+  const [freeCashInput, setFreeCashInput] = useState('0');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
+  const [editStrategyType, setEditStrategyType] = useState<PortfolioStrategyType>('LONG_TERM');
+  const [editFreeCashInput, setEditFreeCashInput] = useState('0');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const consolidated = computeConsolidatedPortfolioTotals(portfolioMetrics);
 
   async function handleCreateSubmit(e: FormEvent) {
     e.preventDefault();
@@ -49,11 +84,14 @@ export function PortfolioManagerModal({
       setErrorMsg('Portfolio name must be 80 characters or fewer.');
       return;
     }
+    const parsedCash = Math.max(0, Number(freeCashInput) || 0);
     setCreating(true);
     try {
-      await onCreatePortfolio(trimmed, description.trim());
+      await onCreatePortfolio(trimmed, description.trim(), strategyType, parsedCash);
       setName('');
       setDescription('');
+      setStrategyType('LONG_TERM');
+      setFreeCashInput('0');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to create portfolio.');
     } finally {
@@ -68,12 +106,19 @@ export function PortfolioManagerModal({
       setErrorMsg('Portfolio name cannot be empty.');
       return;
     }
+    const parsedCash = Math.max(0, Number(editFreeCashInput) || 0);
     setBusyId(portfolio.id);
     try {
-      await onRenamePortfolio(portfolio, trimmed, editDescription.trim());
+      await onRenamePortfolio(
+        portfolio,
+        trimmed,
+        editDescription.trim(),
+        editStrategyType,
+        parsedCash,
+      );
       setEditingId(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to rename portfolio.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update portfolio.');
     } finally {
       setBusyId(null);
     }
@@ -92,8 +137,6 @@ export function PortfolioManagerModal({
     }
   }
 
-  const combinedWealth = portfolioMetrics.reduce((sum, m) => sum + m.totalValue, 0);
-
   return (
     <div
       role="dialog"
@@ -101,16 +144,20 @@ export function PortfolioManagerModal({
       aria-labelledby="portfolio-manager-title"
       className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 id="portfolio-manager-title" className="text-lg font-semibold text-slate-900">
-              Manage Multiple Portfolios
+              Manage Portfolios &amp; Free Cash
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Separate strategies, family accounts, or mutual fund buckets · Combined Total:{' '}
+              Separate Long-Term Investment, Trading / Swing, and Retirement accounts · Combined Wealth:{' '}
               <span className="font-mono tabular-nums font-semibold text-slate-800">
-                {formatPkr(combinedWealth)}
+                {formatPkr(consolidated.totalWealthAllPortfolios)}
+              </span>{' '}
+              · Full Free Cash:{' '}
+              <span className="font-mono tabular-nums font-semibold text-emerald-800">
+                {formatPkr(consolidated.totalFreeCashAllPortfolios)}
               </span>
             </p>
           </div>
@@ -129,44 +176,91 @@ export function PortfolioManagerModal({
           onSubmit={handleCreateSubmit}
           className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
         >
-          <div className="text-xs font-semibold text-slate-800">Create New Portfolio</div>
-          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-            <div className="sm:col-span-2">
-              <label htmlFor="new-portfolio-name" className="block text-xs font-medium text-slate-700 mb-1">
+          <div className="text-xs font-semibold text-slate-800">Create New Portfolio Account</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+            <div className="lg:col-span-2">
+              <label
+                htmlFor="new-portfolio-name"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
                 Portfolio Name
               </label>
               <input
                 id="new-portfolio-name"
                 type="text"
                 maxLength={80}
-                placeholder="e.g. Dividend Growth"
+                placeholder="e.g. Swing Momentum"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="new-portfolio-desc" className="block text-xs font-medium text-slate-700 mb-1">
-                Strategy / Note (Optional)
+
+            <div>
+              <label
+                htmlFor="new-portfolio-strategy"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Account Type
+              </label>
+              <select
+                id="new-portfolio-strategy"
+                value={strategyType}
+                onChange={(e) => setStrategyType(e.target.value as PortfolioStrategyType)}
+                className="w-full h-10 px-2.5 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              >
+                <option value="LONG_TERM">Long-Term Investment</option>
+                <option value="TRADING_SWING">Trading / Swing</option>
+                <option value="DIVIDEND_INCOME">Dividend Income</option>
+                <option value="RETIREMENT">Retirement &amp; Pension</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-portfolio-cash"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Free Cash (PKR)
               </label>
               <input
-                id="new-portfolio-desc"
-                type="text"
-                maxLength={200}
-                placeholder="e.g. High-yield KMI-30 stocks"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                id="new-portfolio-cash"
+                type="number"
+                min="0"
+                step="1000"
+                value={freeCashInput}
+                onChange={(e) => setFreeCashInput(e.target.value)}
+                className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
               />
             </div>
-            <button
-              type="submit"
-              disabled={creating}
-              className="h-10 px-4 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-300 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{creating ? 'Creating...' : 'Create Portfolio'}</span>
-            </button>
+
+            <div className="sm:col-span-2 lg:col-span-2 flex gap-2 items-end">
+              <div className="flex-1 min-w-0">
+                <label
+                  htmlFor="new-portfolio-desc"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Note (Optional)
+                </label>
+                <input
+                  id="new-portfolio-desc"
+                  type="text"
+                  maxLength={200}
+                  placeholder="Strategy goal"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={creating}
+                className="h-10 px-4 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-300 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{creating ? 'Creating...' : 'Create'}</span>
+              </button>
+            </div>
           </div>
         </form>
 
@@ -191,44 +285,82 @@ export function PortfolioManagerModal({
               const isEditing = editingId === p.id;
               const isConfirmingDelete = confirmDeleteId === p.id;
               const canDelete = portfolioMetrics.length > 1;
+              const st = metric.strategyType;
 
               return (
                 <div
                   key={p.id}
                   className={`p-4 space-y-2 transition-colors ${
-                    isActive ? 'bg-emerald-50/60' : 'bg-white'
+                    isActive ? 'bg-emerald-50/50' : 'bg-white'
                   }`}
                 >
                   {isEditing ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-center">
-                      <input
-                        type="text"
-                        aria-label={`Rename portfolio ${p.name}`}
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        className="sm:col-span-2 h-9 px-2.5 text-sm bg-white border border-slate-300 rounded-lg"
-                      />
-                      <input
-                        type="text"
-                        aria-label={`Edit description for ${p.name}`}
-                        value={editDescription}
-                        onChange={(e) => setEditDescription(e.target.value)}
-                        placeholder="Strategy note"
-                        className="sm:col-span-2 h-9 px-2.5 text-sm bg-white border border-slate-300 rounded-lg"
-                      />
-                      <div className="flex items-center justify-end gap-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-medium text-slate-500 mb-0.5">
+                          Name
+                        </label>
+                        <input
+                          type="text"
+                          aria-label={`Rename portfolio ${p.name}`}
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          className="w-full h-9 px-2.5 text-sm bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-0.5">
+                          Strategy
+                        </label>
+                        <select
+                          aria-label={`Edit strategy for ${p.name}`}
+                          value={editStrategyType}
+                          onChange={(e) =>
+                            setEditStrategyType(e.target.value as PortfolioStrategyType)
+                          }
+                          className="w-full h-9 px-2 text-xs bg-white border border-slate-300 rounded-lg"
+                        >
+                          <option value="LONG_TERM">Long-Term Investment</option>
+                          <option value="TRADING_SWING">Trading / Swing</option>
+                          <option value="DIVIDEND_INCOME">Dividend Income</option>
+                          <option value="RETIREMENT">Retirement &amp; Pension</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-0.5">
+                          Free Cash (PKR)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1000"
+                          aria-label={`Edit free cash for ${p.name}`}
+                          value={editFreeCashInput}
+                          onChange={(e) => setEditFreeCashInput(e.target.value)}
+                          className="w-full h-9 px-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div className="sm:col-span-2 flex items-center justify-end gap-1.5">
+                        <input
+                          type="text"
+                          aria-label={`Edit description for ${p.name}`}
+                          value={editDescription}
+                          onChange={(e) => setEditDescription(e.target.value)}
+                          placeholder="Strategy note"
+                          className="flex-1 min-w-0 h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
                         <button
                           type="button"
                           disabled={busyId === p.id}
                           onClick={() => handleSaveRename(p)}
-                          className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900"
+                          className="px-3 h-9 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 shrink-0"
                         >
                           Save
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                          className="px-2 h-9 text-xs font-medium text-slate-600 hover:text-slate-900 shrink-0"
                         >
                           Cancel
                         </button>
@@ -237,9 +369,14 @@ export function PortfolioManagerModal({
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-slate-900 truncate">
                             {p.name}
+                          </span>
+                          <span
+                            className={`text-[11px] font-medium border px-2 py-0.5 rounded ${STRATEGY_BADGE_CLASSES[st]}`}
+                          >
+                            {STRATEGY_TYPE_LABELS[st]}
                           </span>
                           {isActive && (
                             <span className="text-[11px] font-medium text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
@@ -258,10 +395,13 @@ export function PortfolioManagerModal({
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="text-right mr-2 font-mono tabular-nums">
                           <div className="text-sm font-semibold text-slate-900">
-                            {formatPkr(metric.totalValue)}
+                            {formatPkr(metric.totalValueWithCash)}
                           </div>
                           <div className="text-[11px] text-slate-500">
-                            PSX {formatPkr(metric.psxValue)}
+                            PSX {formatPkr(metric.psxValue)} · Cash{' '}
+                            <span className="text-emerald-800 font-medium">
+                              {formatPkr(metric.freeCash)}
+                            </span>
                           </div>
                         </div>
 
@@ -286,6 +426,8 @@ export function PortfolioManagerModal({
                             setEditingId(p.id);
                             setEditName(p.name);
                             setEditDescription(p.description);
+                            setEditStrategyType(metric.strategyType);
+                            setEditFreeCashInput(String(metric.freeCash));
                             setConfirmDeleteId(null);
                           }}
                           className="p-2 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100"

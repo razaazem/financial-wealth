@@ -62,8 +62,34 @@ export function FundsRetirementView({
     mufapNavs[0]?.fundCode ?? 'PQIIF',
   );
 
+  const [selectedPresetCode, setSelectedPresetCode] = useState<string>('');
+
+  function applyMufapPreset(code: string) {
+    setSelectedPresetCode(code);
+    const match = mufapNavs.find((m) => m.fundCode === code);
+    if (!match) return;
+    setProvider(match.provider);
+    setFundName(match.fundName);
+    const catLower = match.category.toLowerCase();
+    const nameLower = match.fundName.toLowerCase();
+    setAccountType(
+      catLower.includes('vps') || nameLower.includes('pension') || nameLower.includes('retirement')
+        ? 'RETIREMENT_VPS'
+        : 'MUTUAL_FUND',
+    );
+    setRiskProfile(
+      catLower.includes('equity') || nameLower.includes('etf')
+        ? 'EQUITY_SHARIAH'
+        : catLower.includes('balanced')
+          ? 'BALANCED_SHARIAH'
+          : 'LOW_RISK_SHARIAH',
+    );
+    setNav(String(match.nav));
+  }
+
   function handleProviderPreset(nextProvider: FundProvider) {
     setProvider(nextProvider);
+    setSelectedPresetCode('');
     if (nextProvider === 'PQFT') {
       setFundName('PQFT Pak-Qatar Islamic Income Fund (Low-Risk Shariah)');
       setAccountType('MUTUAL_FUND');
@@ -119,6 +145,7 @@ export function FundsRetirementView({
       });
       setUnits('');
       setInvestedAmount('');
+      setSelectedPresetCode('');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save fund account.');
     } finally {
@@ -173,7 +200,7 @@ export function FundsRetirementView({
             {formatPkr(totalCurrent)}
           </div>
           <div className="text-xs text-slate-600 font-mono tabular-nums">
-            Invested: {formatPkr(totalInvested)}
+            Invested: {formatPkr(totalInvested)} · Auto-revalued via MUFAP
           </div>
         </div>
 
@@ -222,17 +249,33 @@ export function FundsRetirementView({
               Add Mutual Fund or Retirement Account
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Track PQFT Low-Risk Shariah Mutual Funds and Mahaana VPS sub-funds
+              Track PQFT, Mahaana VPS, Meezan Tahaffuz Pension, and NBP Islamic funds with automatic MUFAP NAV revaluation
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenSnapModal}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Upload PQFT / Mahaana Snap</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Quick-fill MUFAP Mutual or Pension Fund"
+              data-testid="mufap-preset-select"
+              value={selectedPresetCode}
+              onChange={(e) => applyMufapPreset(e.target.value)}
+              className="h-9 px-3 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg max-w-[260px]"
+            >
+              <option value="">Quick-fill Known MUFAP / VPS Fund...</option>
+              {mufapNavs.map((m) => (
+                <option key={m.fundCode} value={m.fundCode}>
+                  {m.fundCode} — {m.fundName} (NAV {m.nav.toFixed(2)})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onOpenSnapModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Upload PQFT / Mahaana Snap</span>
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -248,7 +291,7 @@ export function FundsRetirementView({
             >
               <option value="PQFT">PQFT (Pak-Qatar)</option>
               <option value="MAHAANA">Mahaana Retirement</option>
-              <option value="OTHER">Other Shariah AMC</option>
+              <option value="OTHER">Other Shariah AMC / VPS</option>
             </select>
           </div>
 
@@ -391,8 +434,20 @@ export function FundsRetirementView({
                   <tr key={f.id} className="hover:bg-slate-50 transition-colors">
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-900">{f.fundName}</div>
-                      <div className="text-xs text-slate-500">
-                        {PROVIDER_LABELS[f.provider]} · {f.lastUpdatedSource}
+                      <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                        <span>{PROVIDER_LABELS[f.provider]}</span>
+                        <span>·</span>
+                        <span
+                          className={
+                            f.lastUpdatedSource === 'MUFAP_SYNC'
+                              ? 'text-emerald-700 font-medium'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {f.lastUpdatedSource === 'MUFAP_SYNC'
+                            ? 'Auto-synced MUFAP'
+                            : f.lastUpdatedSource}
+                        </span>
                       </div>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600">

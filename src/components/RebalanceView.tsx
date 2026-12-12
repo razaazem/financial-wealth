@@ -1,6 +1,17 @@
 import { useMemo, useState } from 'react';
-import { Check, Plus, Scale, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import {
+  Check,
+  Coins,
+  Plus,
+  Scale,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  TrendingUp,
+} from 'lucide-react';
 import type {
+  CapitalAllocationMode,
+  FundAccount,
   Kmi30Stock,
   PsxHolding,
   RebalanceRow,
@@ -8,19 +19,23 @@ import type {
 } from '../types/portfolio';
 import {
   canAddNewStock,
-  computeRebalancePlan,
+  computeCapitalDeploymentPlan,
   formatPkr,
   suggestDiversificationAdditions,
 } from '../utils/portfolioMath';
 import { WeightComparisonBarChart, type WeightBarItem } from './PortfolioCharts';
 
 interface RebalanceViewProps {
+  portfolioName?: string;
   holdings: PsxHolding[];
+  funds: FundAccount[];
+  portfolioFreeCash: number;
   kmi30Universe: Kmi30Stock[];
   universeMap: Record<string, Kmi30Stock>;
   maxStockCap: number;
   onApplyRebalance: (rows: RebalanceRow[]) => Promise<void>;
   onQuickAddStock: (stock: Kmi30Stock, shares: number, avgCost: number) => Promise<void>;
+  onAddCashToFreeCash?: (addPkr: number) => Promise<void>;
 }
 
 const STRATEGY_META: { id: RebalanceStrategy; label: string; description: string }[] = [
@@ -47,21 +62,30 @@ const STRATEGY_META: { id: RebalanceStrategy; label: string; description: string
   {
     id: 'CUSTOM',
     label: 'Custom %',
-    description: 'Set your own target weight percentage per holding and auto-calculate share trades.',
+    description: 'Set your own target weight percentage per holding and auto-calculate exact shares.',
   },
 ];
 
+const QUICK_AMOUNTS = [50000, 100000, 200000, 500000];
+
 export function RebalanceView({
+  portfolioName = 'Main Long-Term Portfolio',
   holdings,
+  funds,
+  portfolioFreeCash,
   kmi30Universe,
   universeMap,
   maxStockCap,
   onApplyRebalance,
   onQuickAddStock,
+  onAddCashToFreeCash,
 }: RebalanceViewProps) {
   const [strategy, setStrategy] = useState<RebalanceStrategy>('PSX_INDEX_WEIGHT');
-  const [additionalCashInput, setAdditionalCashInput] = useState('0');
-  const [buyOnly, setBuyOnly] = useState(false);
+  const [newMoneyInput, setNewMoneyInput] = useState('200000');
+  const [buyOnly, setBuyOnly] = useState(true);
+  const [allocationMode, setAllocationMode] = useState<CapitalAllocationMode>('SMART_ANALYSIS');
+  const [emergencyTargetPct, setEmergencyTargetPct] = useState(22);
+  const [cashCushionTargetPct, setCashCushionTargetPct] = useState(10);
   const [customWeights, setCustomWeights] = useState<Record<string, number>>(() => {
     const equal = holdings.length > 0 ? Number((100 / holdings.length).toFixed(1)) : 0;
     return Object.fromEntries(holdings.map((h) => [h.symbol, equal]));
@@ -69,20 +93,39 @@ export function RebalanceView({
   const [applying, setApplying] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const additionalCashPkr = Math.max(0, Number(additionalCashInput) || 0);
+  const newMoneyPkr = Math.max(0, Number(newMoneyInput) || 0);
 
-  const plan = useMemo(
+  const deploymentPlan = useMemo(
     () =>
-      computeRebalancePlan({
+      computeCapitalDeploymentPlan({
         holdings,
+        funds,
         universeMap,
+        portfolioFreeCash,
+        newMoneyPkr,
         strategy,
         customWeights,
-        additionalCashPkr,
         buyOnly,
+        allocationMode,
+        emergencyTargetPct,
+        cashCushionTargetPct,
       }),
-    [holdings, universeMap, strategy, customWeights, additionalCashPkr, buyOnly],
+    [
+      holdings,
+      funds,
+      universeMap,
+      portfolioFreeCash,
+      newMoneyPkr,
+      strategy,
+      customWeights,
+      buyOnly,
+      allocationMode,
+      emergencyTargetPct,
+      cashCushionTargetPct,
+    ],
   );
+
+  const plan = deploymentPlan.rebalancePlan;
 
   const diversification = useMemo(
     () => suggestDiversificationAdditions(holdings, kmi30Universe, maxStockCap),
@@ -124,10 +167,7 @@ export function RebalanceView({
       targetByCat.set(r.shariahCategory, (targetByCat.get(r.shariahCategory) ?? 0) + r.targetWeightPct);
     }
 
-    const allCats = Array.from(
-      new Set([...benchByCat.keys(), ...currentByCat.keys()]),
-    );
-    return allCats
+    return Array.from(new Set([...benchByCat.keys(), ...currentByCat.keys()]))
       .map((category) => ({
         category,
         currentPct: Number((currentByCat.get(category) ?? 0).toFixed(1)),
@@ -140,6 +180,8 @@ export function RebalanceView({
   const activeStrategyInfo = STRATEGY_META.find((s) => s.id === strategy) ?? STRATEGY_META[0];
   const hasTrades = plan.rows.some((r) => r.deltaShares !== 0);
   const customTotalPct = holdings.reduce((s, h) => s + (Number(customWeights[h.symbol]) || 0), 0);
+  const totalIdealTargetSum = plan.rows.reduce((s, r) => s + r.idealTargetValue, 0);
+  const totalActualAfterSum = plan.rows.reduce((s, r) => s + r.targetValue, 0);
 
   function handleSelectStrategy(next: RebalanceStrategy) {
     setStatusMsg(null);
@@ -159,8 +201,11 @@ export function RebalanceView({
     setStatusMsg(null);
     try {
       await onApplyRebalance(plan.rows);
-      setAdditionalCashInput('0');
-      setStatusMsg('Applied rebalance trades to your PSX holdings.');
+      if (onAddCashToFreeCash && deploymentPlan.totalCashReserveAddPkr > 0) {
+        await onAddCashToFreeCash(deploymentPlan.totalCashReserveAddPkr);
+      }
+      setNewMoneyInput('0');
+      setStatusMsg('Applied exact rebalance trades to your PSX holdings.');
     } finally {
       setApplying(false);
     }
@@ -173,7 +218,7 @@ export function RebalanceView({
     try {
       await onApplyRebalance([row]);
       setStatusMsg(
-        `Applied ${row.action === 'BUY' ? '+' : ''}${row.deltaShares} shares of ${row.symbol}.`,
+        `Applied ${row.action === 'BUY' ? '+' : ''}${row.deltaShares} shares of ${row.symbol} (${formatPkr(row.deltaPkr)}).`,
       );
     } finally {
       setApplying(false);
@@ -187,7 +232,6 @@ export function RebalanceView({
       setStatusMsg(check.reason);
       return;
     }
-    // Suggest ~PKR 75,000 starter tranche or at least 25 shares
     const qty = Math.max(25, Math.round(75000 / Math.max(1, stock.price)));
     await onQuickAddStock(stock, qty, stock.price);
     setStatusMsg(
@@ -197,94 +241,289 @@ export function RebalanceView({
 
   return (
     <div className="space-y-6">
-      {/* Controls & Strategy Selector */}
+      {/* Smart Capital & New Money Deployment Planner */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              PSX Weightage Diversification & Portfolio Rebalancer
+              Smart New Money, Emergency Fund &amp; Cash Allocator
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">{activeStrategyInfo.description}</p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Enter new cash you want to deploy in <strong>{portfolioName}</strong> — we analyze your liquid PQFT reserve, free cash cushion, and underweight PSX stocks.
+            </p>
           </div>
 
-          <button
-            type="button"
-            data-testid="apply-rebalance-btn"
-            disabled={!hasTrades || applying || holdings.length === 0}
-            onClick={handleApplyAll}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-200 disabled:text-slate-500 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{applying ? 'Applying...' : 'Apply Rebalance to Portfolio'}</span>
-          </button>
-        </div>
-
-        {/* Strategy Tabs */}
-        <div className="flex flex-wrap items-center gap-2">
-          {STRATEGY_META.map((s) => (
+          <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-xs shrink-0 self-start lg:self-auto">
             <button
-              key={s.id}
               type="button"
-              onClick={() => handleSelectStrategy(s.id)}
-              className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                strategy === s.id
-                  ? 'bg-emerald-800 text-white border-emerald-800'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              onClick={() => setAllocationMode('SMART_ANALYSIS')}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                allocationMode === 'SMART_ANALYSIS'
+                  ? 'bg-emerald-800 text-white'
+                  : 'text-slate-700 hover:text-slate-900'
               }`}
             >
-              {s.label}
+              Smart Analysis Split
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setAllocationMode('EQUITY_ONLY')}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                allocationMode === 'EQUITY_ONLY'
+                  ? 'bg-emerald-800 text-white'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              100% PSX Equities
+            </button>
+          </div>
         </div>
 
-        {/* Cash Deployment & Mode Bar */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100 items-end">
-          <div>
+        {/* Deposit Amount + Quick Presets + Reserve Target Sliders */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end bg-slate-50 border border-slate-200 rounded-xl p-4">
+          <div className="lg:col-span-4 space-y-1.5">
             <label
-              htmlFor="rebalance-extra-cash"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              htmlFor="new-money-input"
+              className="block text-xs font-semibold text-slate-800"
             >
-              Additional Cash to Deploy (PKR)
+              Add New Money to Invest (PKR)
             </label>
             <input
-              id="rebalance-extra-cash"
+              id="new-money-input"
+              data-testid="new-money-input"
               type="number"
               min="0"
               step="5000"
-              value={additionalCashInput}
-              onChange={(e) => setAdditionalCashInput(e.target.value)}
-              className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              value={newMoneyInput}
+              onChange={(e) => setNewMoneyInput(e.target.value)}
+              className="w-full h-10 px-3 text-sm font-semibold font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-700"
             />
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_AMOUNTS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setNewMoneyInput(String(amt))}
+                  className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded border ${
+                    newMoneyPkr === amt
+                      ? 'bg-emerald-800 text-white border-emerald-800'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  +{(amt / 1000).toFixed(0)}k
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setNewMoneyInput('0')}
+                className="px-2 py-1 text-[11px] font-mono rounded border bg-white text-slate-600 border-slate-300 hover:bg-slate-100"
+              >
+                0
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center h-10">
-            <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+          <div className="lg:col-span-4 space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="emergency-target-pct" className="font-medium text-slate-700">
+                Emergency Fund Target (% of Wealth)
+              </label>
+              <span className="font-mono tabular-nums font-semibold text-slate-900">
+                {emergencyTargetPct}%
+              </span>
+            </div>
+            <input
+              id="emergency-target-pct"
+              type="range"
+              min={10}
+              max={40}
+              step={2}
+              value={emergencyTargetPct}
+              onChange={(e) => setEmergencyTargetPct(Number(e.target.value))}
+              className="w-full accent-emerald-800"
+            />
+            <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+              Target: {formatPkr(deploymentPlan.recommendedEmergencyTargetPkr)} (Current PQFT:{' '}
+              {formatPkr(deploymentPlan.currentLiquidEmergencyPkr)})
+            </div>
+          </div>
+
+          <div className="lg:col-span-4 space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="cash-cushion-pct" className="font-medium text-slate-700">
+                Portfolio Cash Reserve Target
+              </label>
+              <span className="font-mono tabular-nums font-semibold text-slate-900">
+                {cashCushionTargetPct}%
+              </span>
+            </div>
+            <input
+              id="cash-cushion-pct"
+              type="range"
+              min={5}
+              max={25}
+              step={1}
+              value={cashCushionTargetPct}
+              onChange={(e) => setCashCushionTargetPct(Number(e.target.value))}
+              className="w-full accent-emerald-800"
+            />
+            <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+              Target: {formatPkr(deploymentPlan.recommendedCashCushionPkr)} (Current Free Cash:{' '}
+              {formatPkr(deploymentPlan.currentFreeCashPkr)})
+            </div>
+          </div>
+        </div>
+
+        {/* 3 Recommendation Pillars */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Card 1: Emergency Fund */}
+          <div
+            data-testid="emergency-recommendation-card"
+            className="border border-sky-200 bg-sky-50/50 rounded-xl p-4 space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-sky-950 inline-flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                Put in Emergency Fund
+              </span>
+              <span className="text-xs font-mono tabular-nums font-semibold text-sky-900">
+                {deploymentPlan.emergencyFundAddPct.toFixed(1)}%
+              </span>
+            </div>
+            <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              {formatPkr(deploymentPlan.emergencyFundAddPkr)}
+            </div>
+            <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+              Liquid PQFT Now: {formatPkr(deploymentPlan.currentLiquidEmergencyPkr)} · Need:{' '}
+              {formatPkr(deploymentPlan.recommendedEmergencyTargetPkr)}
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {deploymentPlan.emergencyReason}
+            </p>
+          </div>
+
+          {/* Card 2: Cash Cushion */}
+          <div
+            data-testid="cash-recommendation-card"
+            className="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-amber-950 inline-flex items-center gap-1.5">
+                <Coins className="w-4 h-4 text-amber-700" aria-hidden="true" />
+                Hold as Free Cash Reserve
+              </span>
+              <span className="text-xs font-mono tabular-nums font-semibold text-amber-900">
+                {deploymentPlan.cashReserveAddPct.toFixed(1)}%
+              </span>
+            </div>
+            <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              {formatPkr(deploymentPlan.totalCashReserveAddPkr)}
+            </div>
+            <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+              Cushion: {formatPkr(deploymentPlan.plannedCashReserveAddPkr)} + Rounding:{' '}
+              {formatPkr(deploymentPlan.roundingResidualCashPkr)}
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">{deploymentPlan.cashReason}</p>
+          </div>
+
+          {/* Card 3: Equities Deploy */}
+          <div
+            data-testid="equity-recommendation-card"
+            className="border border-emerald-200 bg-emerald-50/60 rounded-xl p-4 space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-emerald-950 inline-flex items-center gap-1.5">
+                <TrendingUp className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                Invest in PSX Equities
+              </span>
+              <span className="text-xs font-mono tabular-nums font-semibold text-emerald-900">
+                {deploymentPlan.equityDeployPct.toFixed(1)}%
+              </span>
+            </div>
+            <div className="text-2xl font-semibold text-emerald-900 font-mono tabular-nums">
+              {formatPkr(
+                newMoneyPkr > 0
+                  ? deploymentPlan.actualEquityInvestedPkr
+                  : plan.totalBuyPkr,
+              )}
+            </div>
+            <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+              {plan.rows.filter((r) => r.deltaShares > 0).length} stocks to buy ·{' '}
+              {plan.rows.filter((r) => r.deltaShares > 0).reduce((s, r) => s + r.deltaShares, 0)}{' '}
+              shares
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Automatically distributed below into your most underweight KMI-30 / Shariah stocks to close weight drift.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Rebalance Strategy Controls */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              Weightage Strategy &amp; Rebalance Mode
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">{activeStrategyInfo.description}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={buyOnly}
                 onChange={(e) => setBuyOnly(e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700"
               />
-              <span>Buy-Only Mode (deploy cash without selling)</span>
+              <span>Buy-Only (deploy cash without selling)</span>
             </label>
+
+            <button
+              type="button"
+              data-testid="apply-rebalance-btn"
+              disabled={!hasTrades || applying || holdings.length === 0}
+              onClick={handleApplyAll}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-200 disabled:text-slate-500 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{applying ? 'Applying...' : 'Apply Rebalance to Portfolio'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {STRATEGY_META.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => handleSelectStrategy(s.id)}
+                className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  strategy === s.id
+                    ? 'bg-emerald-800 text-white border-emerald-800'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
           </div>
 
-          <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-4 text-xs text-slate-600 font-mono tabular-nums">
-            {strategy === 'CUSTOM' && (
-              <span>
-                Custom Sum:{' '}
-                <strong
-                  className={
-                    Math.abs(customTotalPct - 100) <= 1 ? 'text-emerald-800' : 'text-amber-700'
-                  }
-                >
-                  {customTotalPct.toFixed(1)}%
-                </strong>{' '}
-                (auto-normalized to 100%)
-              </span>
-            )}
-            <span>Trades ignore orders below PKR 1,500 to avoid fee drag</span>
-          </div>
+          {strategy === 'CUSTOM' && (
+            <span className="text-xs font-mono tabular-nums text-slate-600">
+              Custom Sum:{' '}
+              <strong
+                className={
+                  Math.abs(customTotalPct - 100) <= 1 ? 'text-emerald-800' : 'text-amber-700'
+                }
+              >
+                {customTotalPct.toFixed(1)}%
+              </strong>{' '}
+              (auto-normalized)
+            </span>
+          )}
         </div>
 
         {statusMsg && (
@@ -297,44 +536,184 @@ export function RebalanceView({
         )}
       </section>
 
-      {/* KPI Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">Current Equity Value</div>
-          <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums">
-            {formatPkr(plan.currentEquityTotal)}
+      {/* Accurate Current Value vs Target Investment Sheet */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Exact Rebalance &amp; New Investment Breakdown
+              </h3>
+              <p className="text-xs text-slate-500">
+                Side-by-side Current Value, Ideal Target Value (PKR), and exact Shares to Buy or Trim
+              </p>
+            </div>
           </div>
-          <div className="text-xs text-slate-600">{holdings.length} active KMI/Shariah stocks</div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">Projected Post-Rebalance</div>
-          <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums">
-            {formatPkr(plan.projectedEquityTotal)}
-          </div>
-          <div className="text-xs text-slate-600 font-mono tabular-nums">
-            Added Cash: {formatPkr(plan.additionalCashPkr)}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">Total Buy / Trim Turnover</div>
-          <div className="text-xl font-semibold text-emerald-800 font-mono tabular-nums">
-            +{formatPkr(plan.totalBuyPkr)}
-          </div>
-          <div className="text-xs text-slate-600 font-mono tabular-nums">
-            Trim Proceeds: {formatPkr(plan.totalTrimPkr)}
+          <div className="text-xs font-mono tabular-nums text-slate-600">
+            Current: <strong className="text-slate-900">{formatPkr(plan.currentEquityTotal)}</strong>{' '}
+            → Target: <strong className="text-emerald-800">{formatPkr(plan.projectedEquityTotal)}</strong>
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">Max Drift & Residual Cash</div>
-          <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums">
-            {plan.maxDriftPct.toFixed(1)}% max drift
-          </div>
-          <div className="text-xs text-slate-600 font-mono tabular-nums">
-            Residual Cash: {formatPkr(plan.estimatedResidualCash)}
-          </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                <th className="py-3 px-4">Ticker</th>
+                <th className="py-3 px-3 text-right">Price</th>
+                <th className="py-3 px-3 text-right">Current Value</th>
+                <th className="py-3 px-3 text-right">Should Be (Target)</th>
+                <th className="py-3 px-3 text-right">Drift</th>
+                <th className="py-3 px-3">Action</th>
+                <th className="py-3 px-3 text-right">Invest / Trim (PKR)</th>
+                <th className="py-3 px-3 text-right">Shares</th>
+                <th className="py-3 px-4 text-right">Apply</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {plan.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-8 px-4 text-center text-xs text-slate-500">
+                    Add PSX holdings first to generate an exact weightage rebalance plan.
+                  </td>
+                </tr>
+              ) : (
+                plan.rows.map((r) => (
+                  <tr key={r.symbol} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-900">{r.symbol}</div>
+                      <div className="text-[11px] text-slate-500 truncate max-w-[140px]">
+                        {r.shariahCategory}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {r.livePrice.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                      <div className="font-medium text-slate-900">
+                        {formatPkr(r.currentValue)}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {r.currentWeightPct.toFixed(1)}% · {r.currentShares.toLocaleString()} sh
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                      <div className="font-medium text-sky-900">
+                        {formatPkr(r.idealTargetValue)}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {strategy === 'CUSTOM' ? (
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.5"
+                            aria-label={`Target weight for ${r.symbol}`}
+                            value={customWeights[r.symbol] ?? r.targetWeightPct}
+                            onChange={(e) =>
+                              setCustomWeights((prev) => ({
+                                ...prev,
+                                [r.symbol]: Math.max(0, Number(e.target.value) || 0),
+                              }))
+                            }
+                            className="w-16 h-6 px-1 text-right font-mono border border-slate-300 rounded bg-white text-[11px]"
+                          />
+                        ) : (
+                          <span>
+                            {r.targetWeightPct.toFixed(1)}% · Post {formatPkr(r.targetValue)}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      className={`py-3 px-3 text-right font-mono tabular-nums ${
+                        Math.abs(r.driftPct) >= 3
+                          ? r.driftPct > 0
+                            ? 'text-red-700'
+                            : 'text-emerald-700'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {r.driftPct >= 0 ? '+' : ''}
+                      {r.driftPct.toFixed(1)}%
+                    </td>
+                    <td className="py-3 px-3 font-medium">
+                      <span
+                        className={
+                          r.action === 'BUY'
+                            ? 'text-emerald-800'
+                            : r.action === 'TRIM'
+                              ? 'text-red-700'
+                              : 'text-slate-500'
+                        }
+                      >
+                        {r.action}
+                      </span>
+                    </td>
+                    <td
+                      className={`py-3 px-3 text-right font-mono tabular-nums font-semibold ${
+                        r.deltaPkr > 0
+                          ? 'text-emerald-800'
+                          : r.deltaPkr < 0
+                            ? 'text-red-700'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {r.deltaPkr >= 0 ? '+' : ''}
+                      {formatPkr(r.deltaPkr)}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                      {r.deltaShares > 0 ? `+${r.deltaShares}` : r.deltaShares}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      {r.deltaShares !== 0 ? (
+                        <button
+                          type="button"
+                          disabled={applying}
+                          onClick={() => handleApplySingleRow(r)}
+                          className="px-2.5 py-1 text-xs font-medium text-emerald-800 border border-emerald-200 bg-emerald-50 rounded hover:bg-emerald-100"
+                        >
+                          Apply
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            {plan.rows.length > 0 && (
+              <tfoot>
+                <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-semibold font-mono tabular-nums text-slate-900">
+                  <td className="py-3 px-4">Totals</td>
+                  <td className="py-3 px-3" />
+                  <td className="py-3 px-3 text-right">{formatPkr(plan.currentEquityTotal)}</td>
+                  <td className="py-3 px-3 text-right">
+                    <div>{formatPkr(totalIdealTargetSum)}</div>
+                    <div className="text-[11px] font-normal text-slate-500">
+                      Actual Post: {formatPkr(totalActualAfterSum)}
+                    </div>
+                  </td>
+                  <td className="py-3 px-3 text-right">{plan.maxDriftPct.toFixed(1)}% max</td>
+                  <td className="py-3 px-3" />
+                  <td className="py-3 px-3 text-right text-emerald-800">
+                    +{formatPkr(plan.totalBuyPkr)}
+                    {plan.totalTrimPkr > 0 && (
+                      <div className="text-[11px] text-red-700">
+                        -{formatPkr(plan.totalTrimPkr)} trim
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-3 px-3 text-right">
+                    +{plan.rows.filter((r) => r.deltaShares > 0).reduce((s, r) => s + r.deltaShares, 0)} sh
+                  </td>
+                  <td className="py-3 px-4" />
+                </tr>
+              </tfoot>
+            )}
+          </table>
         </div>
       </section>
 
@@ -388,161 +767,12 @@ export function RebalanceView({
         </div>
       )}
 
-      {/* Rebalance Action Sheet */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-            <div>
-              <h3 className="text-base font-semibold text-slate-900">
-                Exact Share Rebalance Orders
-              </h3>
-              <p className="text-xs text-slate-500">
-                Review BUY / TRIM share counts before updating your portfolio
-              </p>
-            </div>
-          </div>
-          <span className="text-xs font-mono tabular-nums text-slate-600">
-            {plan.rows.filter((r) => r.action !== 'HOLD').length} rebalance action
-            {plan.rows.filter((r) => r.action !== 'HOLD').length === 1 ? '' : 's'}
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">Ticker</th>
-                <th className="py-3 px-3 text-right">Price</th>
-                <th className="py-3 px-3 text-right">Current</th>
-                <th className="py-3 px-3 text-right">PSX Wt%</th>
-                <th className="py-3 px-3 text-right">Target Wt%</th>
-                <th className="py-3 px-3 text-right">Drift</th>
-                <th className="py-3 px-3">Action</th>
-                <th className="py-3 px-3 text-right">Trade Sh</th>
-                <th className="py-3 px-3 text-right">Trade PKR</th>
-                <th className="py-3 px-4 text-right">Apply</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {plan.rows.length === 0 ? (
-                <tr>
-                  <td colSpan={10} className="py-8 px-4 text-center text-xs text-slate-500">
-                    Add PSX holdings first to generate a weightage rebalance plan.
-                  </td>
-                </tr>
-              ) : (
-                plan.rows.map((r) => (
-                  <tr key={r.symbol} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900">{r.symbol}</div>
-                      <div className="text-xs text-slate-500 truncate max-w-[140px]">
-                        {r.shariahCategory}
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">
-                      {r.livePrice.toFixed(2)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
-                      <div className="font-medium text-slate-900">{r.currentWeightPct.toFixed(1)}%</div>
-                      <div className="text-xs text-slate-500">
-                        {r.currentShares.toLocaleString()} sh
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600">
-                      {r.psxBenchmarkWeightPct.toFixed(1)}%
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
-                      {strategy === 'CUSTOM' ? (
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.5"
-                          aria-label={`Target weight for ${r.symbol}`}
-                          value={customWeights[r.symbol] ?? r.targetWeightPct}
-                          onChange={(e) =>
-                            setCustomWeights((prev) => ({
-                              ...prev,
-                              [r.symbol]: Math.max(0, Number(e.target.value) || 0),
-                            }))
-                          }
-                          className="w-20 h-8 px-2 text-right font-mono tabular-nums border border-slate-300 rounded bg-white"
-                        />
-                      ) : (
-                        <span className="font-medium text-sky-800">
-                          {r.targetWeightPct.toFixed(1)}%
-                        </span>
-                      )}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums ${
-                        Math.abs(r.driftPct) >= 3
-                          ? r.driftPct > 0
-                            ? 'text-red-700'
-                            : 'text-emerald-700'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      {r.driftPct >= 0 ? '+' : ''}
-                      {r.driftPct.toFixed(1)}%
-                    </td>
-                    <td className="py-3 px-3 font-medium">
-                      <span
-                        className={
-                          r.action === 'BUY'
-                            ? 'text-emerald-800'
-                            : r.action === 'TRIM'
-                              ? 'text-red-700'
-                              : 'text-slate-500'
-                        }
-                      >
-                        {r.action}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
-                      {r.deltaShares > 0 ? `+${r.deltaShares}` : r.deltaShares}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums font-medium ${
-                        r.deltaPkr > 0
-                          ? 'text-emerald-800'
-                          : r.deltaPkr < 0
-                            ? 'text-red-700'
-                            : 'text-slate-500'
-                      }`}
-                    >
-                      {r.deltaPkr >= 0 ? '+' : ''}
-                      {formatPkr(r.deltaPkr)}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      {r.deltaShares !== 0 ? (
-                        <button
-                          type="button"
-                          disabled={applying}
-                          onClick={() => handleApplySingleRow(r)}
-                          className="px-2.5 py-1 text-xs font-medium text-emerald-800 border border-emerald-200 bg-emerald-50 rounded hover:bg-emerald-100"
-                        >
-                          Apply
-                        </button>
-                      ) : (
-                        <span className="text-xs text-slate-400">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       {/* Diversification Advisor (KMI-30 & KSE-100 Shariah) */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              Shariah Diversification Opportunities (KMI-30 & KSE-100 Shariah)
+              Shariah Diversification Opportunities (KMI-30 &amp; KSE-100 Shariah)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Top unheld Shariah constituents that close your sector gaps vs PSX benchmark
@@ -550,61 +780,57 @@ export function RebalanceView({
           </div>
           <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 font-mono tabular-nums">
             <ShieldCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-            <span>
-              {holdings.length} stocks held · No stock limit
-            </span>
+            <span>{holdings.length} stocks held · No stock limit</span>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {diversification.suggestions.map((item) => {
-            return (
-              <div
-                key={item.stock.symbol}
-                className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-3 bg-slate-50/50"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-slate-900 text-sm">
-                        {item.stock.symbol}{' '}
-                        <span className="text-xs font-normal text-slate-500">
-                          · {item.stock.indexMembership === 'KMI_30' ? 'KMI-30' : 'KSE-100 Shariah'}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-600 truncate max-w-[210px]">
-                        {item.stock.name}
-                      </div>
+          {diversification.suggestions.map((item) => (
+            <div
+              key={item.stock.symbol}
+              className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-3 bg-slate-50/50"
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900 text-sm">
+                      {item.stock.symbol}{' '}
+                      <span className="text-xs font-normal text-slate-500">
+                        · {item.stock.indexMembership === 'KMI_30' ? 'KMI-30' : 'KSE-100 Shariah'}
+                      </span>
                     </div>
-                    <div className="text-right font-mono tabular-nums text-xs">
-                      <div className="font-semibold text-slate-900">
-                        PKR {item.stock.price.toFixed(2)}
-                      </div>
-                      <div className="text-emerald-800">
-                        {item.stock.ratios.dividendYieldPct.toFixed(1)}% div
-                      </div>
+                    <div className="text-xs text-slate-600 truncate max-w-[210px]">
+                      {item.stock.name}
                     </div>
                   </div>
-                  <p className="text-xs text-slate-600">{item.reason}</p>
+                  <div className="text-right font-mono tabular-nums text-xs">
+                    <div className="font-semibold text-slate-900">
+                      PKR {item.stock.price.toFixed(2)}
+                    </div>
+                    <div className="text-emerald-800">
+                      {item.stock.ratios.dividendYieldPct.toFixed(1)}% div
+                    </div>
+                  </div>
                 </div>
-
-                <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-xs">
-                  <span className="font-mono tabular-nums text-slate-600">
-                    PSX Wt {item.stock.psxIndexWeightPct.toFixed(1)}% · Target ~
-                    {item.suggestedWeightPct.toFixed(0)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleAddCandidate(item.stock)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Add Stock</span>
-                  </button>
-                </div>
+                <p className="text-xs text-slate-600">{item.reason}</p>
               </div>
-            );
-          })}
+
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono tabular-nums text-slate-600">
+                  PSX Wt {item.stock.psxIndexWeightPct.toFixed(1)}% · Target ~
+                  {item.suggestedWeightPct.toFixed(0)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleAddCandidate(item.stock)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Add Stock</span>
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       </section>
     </div>

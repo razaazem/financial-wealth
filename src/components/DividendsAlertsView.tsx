@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Bell, CheckCircle2, PauseCircle, Plus, Trash2 } from 'lucide-react';
+import { Bell, Check, CheckCircle2, PauseCircle, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   AlertType,
   DividendRecord,
@@ -26,6 +26,9 @@ interface DividendsAlertsViewProps {
   onChangeFilerStatus: (status: TaxFilerStatus) => void;
   onAddDividend: (record: Omit<DividendRecord, 'id' | 'ownerId'>) => Promise<void>;
   onMarkDividendReceived: (record: DividendRecord) => Promise<void>;
+  onConfirmDividend: (record: DividendRecord, nextStatus: 'UPCOMING' | 'RECEIVED') => Promise<void>;
+  onDismissPendingDividend: (record: DividendRecord) => Promise<void>;
+  onConfirmAllPendingDividends: (nextStatus: 'UPCOMING' | 'RECEIVED') => Promise<void>;
   onDeleteDividend: (id: string) => Promise<void>;
   onAddAlert: (alert: Omit<PriceAlert, 'id' | 'ownerId'>) => Promise<void>;
   onToggleAlert: (alert: PriceAlert) => Promise<void>;
@@ -48,6 +51,9 @@ export function DividendsAlertsView({
   onChangeFilerStatus,
   onAddDividend,
   onMarkDividendReceived,
+  onConfirmDividend,
+  onDismissPendingDividend,
+  onConfirmAllPendingDividends,
   onDeleteDividend,
   onAddAlert,
   onToggleAlert,
@@ -126,22 +132,115 @@ export function DividendsAlertsView({
     setNote('');
   }
 
-  const receivedTotal = dividends
+  const pendingConfirmationDividends = dividends.filter(
+    (d) => d.status === 'PENDING_CONFIRMATION',
+  );
+  const confirmedDividends = dividends.filter((d) => d.status !== 'PENDING_CONFIRMATION');
+
+  const receivedTotal = confirmedDividends
     .filter((d) => d.status === 'RECEIVED')
     .reduce((s, d) => s + d.netAmount, 0);
-  const upcomingTotal = dividends
+  const upcomingTotal = confirmedDividends
     .filter((d) => d.status === 'UPCOMING')
     .reduce((s, d) => s + d.netAmount, 0);
 
   const monthlyDividendSeries = useMemo(
-    () => computeMonthlyDividendSeries(dividends),
-    [dividends],
+    () => computeMonthlyDividendSeries(confirmedDividends),
+    [confirmedDividends],
   );
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
       {/* Left: Dividend Tracker */}
       <section className="xl:col-span-7 space-y-6">
+        {pendingConfirmationDividends.length > 0 && (
+          <div
+            data-testid="pending-dividends-queue"
+            className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Auto-Detected PSX Dividends ({pendingConfirmationDividends.length}) — Confirmation Needed
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Matched against your held shares &amp; PSX payout calendar. Confirm to include in your ledger and net totals.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onConfirmAllPendingDividends('UPCOMING')}
+                  className="px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 rounded-lg hover:bg-amber-100 whitespace-nowrap"
+                >
+                  Confirm All Upcoming
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onConfirmAllPendingDividends('RECEIVED')}
+                  className="px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 whitespace-nowrap"
+                >
+                  Confirm All Received
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-white border border-amber-200 rounded-lg divide-y divide-slate-100">
+              {pendingConfirmationDividends.map((d) => (
+                <div
+                  key={d.id}
+                  data-testid={`pending-div-${d.symbol}`}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">{d.symbol}</span>
+                      <span className="text-xs font-mono tabular-nums text-slate-600">
+                        DPS {d.dps.toFixed(2)} × {d.sharesHeld.toLocaleString()} sh
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 font-mono tabular-nums">
+                      Ex: {d.exDate} · Pay: {d.payoutDate} · Net after {(d.whtRate * 100).toFixed(0)}% WHT:{' '}
+                      <span className="font-semibold text-emerald-800">{formatPkr(d.netAmount)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onConfirmDividend(d, 'UPCOMING')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+                      <span>Confirm Upcoming</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onConfirmDividend(d, 'RECEIVED')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 hover:bg-emerald-900 rounded-md whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Confirm Received</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Dismiss ${d.symbol} dividend`}
+                      onClick={() => onDismissPendingDividend(d)}
+                      className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md"
+                      title="Dismiss suggestion"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -313,7 +412,7 @@ export function DividendsAlertsView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {dividends.map((d) => (
+                {confirmedDividends.map((d) => (
                   <tr key={d.id} className="hover:bg-slate-50">
                     <td className="py-3 px-4 font-semibold text-slate-900">
                       {d.symbol}

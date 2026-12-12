@@ -160,17 +160,19 @@ export function buildPortfolioWorkbook(payload: ExcelExportPayload): XLSX.WorkBo
   XLSX.utils.book_append_sheet(wb, wsFunds, 'Funds & Retirement');
 
   // 5. Dividend Ledger
-  const divRows = dividends.map((d) => ({
-    Symbol: d.symbol,
-    Status: d.status,
-    ExDate: d.exDate,
-    PayoutDate: d.payoutDate,
-    DPS_PKR: d.dps,
-    SharesHeld: d.sharesHeld,
-    GrossAmount_PKR: d.grossAmount,
-    WHT_Pct: Number((d.whtRate * 100).toFixed(0)),
-    NetAmount_PKR: d.netAmount,
-  }));
+  const divRows = dividends
+    .filter((d) => d.status !== 'PENDING_CONFIRMATION')
+    .map((d) => ({
+      Symbol: d.symbol,
+      Status: d.status,
+      ExDate: d.exDate,
+      PayoutDate: d.payoutDate,
+      DPS_PKR: d.dps,
+      SharesHeld: d.sharesHeld,
+      GrossAmount_PKR: d.grossAmount,
+      WHT_Pct: Number((d.whtRate * 100).toFixed(0)),
+      NetAmount_PKR: d.netAmount,
+    }));
   const wsDiv = XLSX.utils.json_to_sheet(divRows);
   XLSX.utils.book_append_sheet(wb, wsDiv, 'Dividend Ledger');
 

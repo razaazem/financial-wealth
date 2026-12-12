@@ -6,7 +6,51 @@ import type {
   PortfolioAccount,
   PriceAlert,
   PsxHolding,
+  PsxIndexQuote,
 } from '../types/portfolio';
+
+export const DEFAULT_PSX_INDICES: PsxIndexQuote[] = [
+  {
+    code: 'KMI30',
+    name: 'KMI-30 Shariah',
+    points: 251583.33,
+    changePct: 0.84,
+    ytdReturnPct: 34.2,
+    color: '#0369a1',
+  },
+  {
+    code: 'KSE100',
+    name: 'KSE-100 Benchmark',
+    points: 152840.0,
+    changePct: 0.62,
+    ytdReturnPct: 37.8,
+    color: '#d97706',
+  },
+  {
+    code: 'KMIALLSHR',
+    name: 'KMI All-Share',
+    points: 89410.5,
+    changePct: 0.71,
+    ytdReturnPct: 31.4,
+    color: '#4f46e5',
+  },
+  {
+    code: 'ALLSHR',
+    name: 'PSX All-Share',
+    points: 72195.2,
+    changePct: 0.54,
+    ytdReturnPct: 29.6,
+    color: '#64748b',
+  },
+  {
+    code: 'PSXDIV20',
+    name: 'PSX Div-20',
+    points: 46820.1,
+    changePct: 0.92,
+    ytdReturnPct: 39.5,
+    color: '#be123c',
+  },
+];
 
 export const DEFAULT_PORTFOLIO_ID = 'default';
 
@@ -14,9 +58,20 @@ export const DEMO_PORTFOLIOS: PortfolioAccount[] = [
   {
     id: DEFAULT_PORTFOLIO_ID,
     ownerId: 'demo',
-    name: 'Main Shariah Portfolio',
-    description: 'Core KMI-30 equities, PQFT Low-Risk Shariah, and Mahaana VPS',
+    name: 'Main Long-Term Portfolio',
+    description: 'Core long-term KMI-30 equities, PQFT Low-Risk Shariah, and Mahaana VPS',
+    strategyType: 'LONG_TERM',
+    freeCash: 120000,
     createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'trading_swing',
+    ownerId: 'demo',
+    name: 'Trading & Swing Account',
+    description: 'Dedicated PSX swing setups and active cash reserve',
+    strategyType: 'TRADING_SWING',
+    freeCash: 85000,
+    createdAt: '2026-01-05T00:00:00.000Z',
   },
 ];
 
@@ -1997,6 +2052,71 @@ export const MUFAP_REFERENCE_FUNDS: MufapFundNav[] = [
       { name: 'Pakistan Petroleum Ltd.', symbol: 'PPL', sector: 'Energy & Exploration', pct: 6.9 },
       { name: 'Kohat & Fauji Cement', symbol: 'KOHC', sector: 'Cement & Materials', pct: 8.2 },
       { name: 'Other Shariah Equities & Cash', sector: 'Diversified Shariah', pct: 39.9 },
+    ],
+  },
+  {
+    fundCode: 'MTPF_MM',
+    fundName: 'Meezan Tahaffuz Pension Fund (VPS - Money Market Sub-Fund)',
+    provider: 'OTHER',
+    category: 'VPS Shariah Money Market',
+    nav: 412.68,
+    ytdReturnPct: 16.3,
+    validityDate: '2026-12-10',
+    source: 'REFERENCE',
+    aumBln: 11.4,
+    expenseRatioPct: 0.85,
+    assetAllocation: [
+      { label: 'GoP Ijarah Sukuk', pct: 55.0, bucket: 'SUKUK_GOV' },
+      { label: 'Islamic Bank Placements', pct: 38.0, bucket: 'ISLAMIC_BANK' },
+      { label: 'Cash & Profit Receivable', pct: 7.0, bucket: 'CASH' },
+    ],
+    topHoldings: [
+      { name: 'GoP VRR Ijarah Sukuk', sector: 'Sovereign Sukuk', pct: 55.0 },
+      { name: 'Meezan / Faysal Islamic TDR', symbol: 'MEBL', sector: 'Islamic Banking', pct: 38.0 },
+      { name: 'Liquidity Cash', sector: 'Cash', pct: 7.0 },
+    ],
+  },
+  {
+    fundCode: 'MTPF_EQ',
+    fundName: 'Meezan Tahaffuz Pension Fund (VPS - Equity Sub-Fund)',
+    provider: 'OTHER',
+    category: 'VPS Shariah Equity',
+    nav: 1184.5,
+    ytdReturnPct: 40.4,
+    validityDate: '2026-12-10',
+    source: 'REFERENCE',
+    aumBln: 14.8,
+    expenseRatioPct: 1.65,
+    assetAllocation: [
+      { label: 'KMI-30 Listed Shariah Equities', pct: 94.5, bucket: 'SHARIAH_EQUITY' },
+      { label: 'Islamic Bank Cash', pct: 5.5, bucket: 'CASH' },
+    ],
+    topHoldings: [
+      { name: 'Oil & Gas Dev. Co.', symbol: 'OGDC', sector: 'Energy & Exploration', pct: 11.0 },
+      { name: 'Meezan Bank Limited', symbol: 'MEBL', sector: 'Islamic Banking', pct: 10.2 },
+      { name: 'Fauji Fertilizer Co.', symbol: 'FFC', sector: 'Fertilizer & Chemicals', pct: 9.5 },
+      { name: 'Mari Energies Ltd.', symbol: 'MARI', sector: 'Energy & Exploration', pct: 8.8 },
+    ],
+  },
+  {
+    fundCode: 'NBP_IPF_MM',
+    fundName: 'NBP Islamic Pension Fund (VPS - Money Market Sub-Fund)',
+    provider: 'OTHER',
+    category: 'VPS Shariah Money Market',
+    nav: 368.14,
+    ytdReturnPct: 16.1,
+    validityDate: '2026-12-10',
+    source: 'REFERENCE',
+    aumBln: 4.3,
+    expenseRatioPct: 0.9,
+    assetAllocation: [
+      { label: 'GoP Ijarah Sukuk', pct: 48.0, bucket: 'SUKUK_GOV' },
+      { label: 'Islamic Bank Placements', pct: 44.0, bucket: 'ISLAMIC_BANK' },
+      { label: 'Cash Balance', pct: 8.0, bucket: 'CASH' },
+    ],
+    topHoldings: [
+      { name: 'GoP 1Y/3Y Ijarah Sukuk', sector: 'Sovereign Sukuk', pct: 48.0 },
+      { name: 'Islamic Bank TDRs', symbol: 'FABL', sector: 'Islamic Banking', pct: 44.0 },
     ],
   },
 ];

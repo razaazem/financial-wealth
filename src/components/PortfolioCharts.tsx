@@ -1,8 +1,11 @@
 import { useState } from 'react';
+import { DEFAULT_PSX_INDICES } from '../data/kmi30Universe';
 import type {
   ChartTimeframe,
   MonthlyDividendPoint,
   PortfolioSeriesPoint,
+  PsxIndexCode,
+  PsxIndexQuote,
 } from '../types/portfolio';
 import { formatPkr } from '../utils/portfolioMath';
 
@@ -41,6 +44,7 @@ interface PerformanceComparisonChartProps {
   onChangeTimeframe: (tf: ChartTimeframe) => void;
   kmi30IndexPoints: number;
   kse100IndexPoints?: number;
+  indices?: PsxIndexQuote[];
 }
 
 export function PerformanceComparisonChart({
@@ -49,11 +53,31 @@ export function PerformanceComparisonChart({
   onChangeTimeframe,
   kmi30IndexPoints,
   kse100IndexPoints,
+  indices,
 }: PerformanceComparisonChartProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [scaleMode, setScaleMode] = useState<'PCT' | 'VALUE'>('PCT');
+  const [selectedCodes, setSelectedCodes] = useState<PsxIndexCode[]>([
+    'KMI30',
+    'KSE100',
+    'KMIALLSHR',
+  ]);
+
+  const effectiveIndices = indices && indices.length > 0 ? indices : DEFAULT_PSX_INDICES;
+  const activeBenchmarks = effectiveIndices.filter((idx) => selectedCodes.includes(idx.code));
+
+  function toggleIndex(code: PsxIndexCode) {
+    setSelectedCodes((prev) =>
+      prev.includes(code)
+        ? prev.length > 1
+          ? prev.filter((c) => c !== code)
+          : prev
+        : [...prev, code],
+    );
+  }
 
   const width = 680;
-  const height = 240;
+  const height = 250;
   const padLeft = 58;
   const padRight = 18;
   const padTop = 18;
@@ -61,19 +85,35 @@ export function PerformanceComparisonChart({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const allVals = series.flatMap((p) => [p.portfolioValue, p.benchmarkValue]);
+  const getPortMetric = (p: PortfolioSeriesPoint) =>
+    scaleMode === 'PCT' ? p.portfolioReturnPct : p.portfolioValue;
+
+  const getIndexMetric = (p: PortfolioSeriesPoint, code: PsxIndexCode) => {
+    if (scaleMode === 'PCT') {
+      return p.indexReturnsPct?.[code] ?? p.benchmarkReturnPct;
+    }
+    return p.indexValues?.[code] ?? p.benchmarkValue;
+  };
+
+  const allVals = series.flatMap((p) => [
+    getPortMetric(p),
+    ...activeBenchmarks.map((idx) => getIndexMetric(p, idx.code)),
+  ]);
   const rawMin = allVals.length > 0 ? Math.min(...allVals) : 0;
-  const rawMax = allVals.length > 0 ? Math.max(...allVals) : 100;
-  const span = Math.max(1000, rawMax - rawMin);
-  const yMin = Math.max(0, rawMin - span * 0.14);
+  const rawMax = allVals.length > 0 ? Math.max(...allVals) : scaleMode === 'PCT' ? 10 : 100;
+  const minSpan = scaleMode === 'PCT' ? 4 : 1000;
+  const span = Math.max(minSpan, rawMax - rawMin);
+  const yMin = scaleMode === 'VALUE' ? Math.max(0, rawMin - span * 0.14) : rawMin - span * 0.14;
   const yMax = rawMax + span * 0.14;
 
   const getX = (idx: number) =>
     series.length > 1 ? padLeft + (idx / (series.length - 1)) * plotW : padLeft + plotW / 2;
-  const getY = (val: number) => padTop + plotH - ((val - yMin) / Math.max(1, yMax - yMin)) * plotH;
+  const getY = (val: number) =>
+    padTop + plotH - ((val - yMin) / Math.max(0.01, yMax - yMin)) * plotH;
 
-  const portPoints = series.map((p, i) => `${getX(i).toFixed(1)},${getY(p.portfolioValue).toFixed(1)}`);
-  const benchPoints = series.map((p, i) => `${getX(i).toFixed(1)},${getY(p.benchmarkValue).toFixed(1)}`);
+  const portPoints = series.map(
+    (p, i) => `${getX(i).toFixed(1)},${getY(getPortMetric(p)).toFixed(1)}`,
+  );
   const areaPath =
     series.length > 0
       ? `M ${getX(0).toFixed(1)},${(padTop + plotH).toFixed(1)} L ${portPoints.join(' L ')} L ${getX(series.length - 1).toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
@@ -83,52 +123,142 @@ export function PerformanceComparisonChart({
     hoverIdx !== null && series[hoverIdx] ? series[hoverIdx] : series[series.length - 1];
   const yTicks = [0, 0.33, 0.66, 1].map((t) => yMin + (yMax - yMin) * t);
 
+  const kmi30Quote = effectiveIndices.find((x) => x.code === 'KMI30');
+  const kse100Quote = effectiveIndices.find((x) => x.code === 'KSE100');
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Portfolio Growth vs KMI-30 Shariah Benchmark
+            Portfolio vs PSX Indices Benchmark Comparison
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-            KMI-30: {kmi30IndexPoints.toLocaleString()}
-            {kse100IndexPoints ? ` · KSE-100: ${kse100IndexPoints.toLocaleString()}` : ''}
+            KMI-30: {(kmi30Quote?.points ?? kmi30IndexPoints).toLocaleString()}
+            {(kse100Quote?.points ?? kse100IndexPoints)
+              ? ` · KSE-100: ${(kse100Quote?.points ?? kse100IndexPoints)!.toLocaleString()}`
+              : ''}
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-          {(['1M', '3M', '6M', '1Y'] as ChartTimeframe[]).map((tf) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
-              key={tf}
               type="button"
-              onClick={() => onChangeTimeframe(tf)}
+              data-testid="chart-mode-pct"
+              onClick={() => setScaleMode('PCT')}
               className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                timeframe === tf
+                scaleMode === 'PCT'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {tf}
+              % Return
             </button>
-          ))}
+            <button
+              type="button"
+              data-testid="chart-mode-pkr"
+              onClick={() => setScaleMode('VALUE')}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                scaleMode === 'VALUE'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              PKR Pace
+            </button>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {(['1M', '3M', '6M', '1Y'] as ChartTimeframe[]).map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => onChangeTimeframe(tf)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  timeframe === tf
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Live Readout Strip */}
+      {/* Multi-Index Toggle Selector */}
+      <div
+        className="flex flex-wrap items-center gap-2"
+        role="group"
+        aria-label="Compare against PSX indices"
+      >
+        <span className="text-xs font-medium text-slate-500 mr-1">Benchmarks:</span>
+        {effectiveIndices.map((idx) => {
+          const active = selectedCodes.includes(idx.code);
+          return (
+            <button
+              key={idx.code}
+              type="button"
+              data-testid={`index-toggle-${idx.code}`}
+              aria-pressed={active}
+              onClick={() => toggleIndex(idx.code)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-white border-slate-300 text-slate-900 shadow-xs'
+                  : 'bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <span
+                className="w-2.5 h-2 rounded-xs shrink-0"
+                style={{ backgroundColor: active ? idx.color : '#cbd5e1' }}
+                aria-hidden="true"
+              />
+              <span>{idx.name}</span>
+              <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                {idx.changePct >= 0 ? '+' : ''}
+                {idx.changePct.toFixed(2)}%
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Live Multi-Series Readout Strip */}
       {activePoint && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="font-medium text-slate-500">{activePoint.label}</span>
             <span className="inline-flex items-center gap-1.5 text-slate-900 font-mono tabular-nums font-semibold">
               <span className="w-2.5 h-0.5 bg-emerald-700 inline-block" aria-hidden="true" />
-              Portfolio: {formatPkr(activePoint.portfolioValue)} ({activePoint.portfolioReturnPct >= 0 ? '+' : ''}
-              {activePoint.portfolioReturnPct.toFixed(1)}%)
+              Portfolio:{' '}
+              {scaleMode === 'PCT'
+                ? `${activePoint.portfolioReturnPct >= 0 ? '+' : ''}${activePoint.portfolioReturnPct.toFixed(1)}% (${formatPkr(activePoint.portfolioValue)})`
+                : `${formatPkr(activePoint.portfolioValue)} (${activePoint.portfolioReturnPct >= 0 ? '+' : ''}${activePoint.portfolioReturnPct.toFixed(1)}%)`}
             </span>
           </div>
-          <div className="inline-flex items-center gap-1.5 text-slate-600 font-mono tabular-nums">
-            <span className="w-2.5 h-0.5 border-t-2 border-dashed border-slate-500 inline-block" aria-hidden="true" />
-            KMI-30 Pace: {formatPkr(activePoint.benchmarkValue)} ({activePoint.benchmarkReturnPct >= 0 ? '+' : ''}
-            {activePoint.benchmarkReturnPct.toFixed(1)}%)
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+            {activeBenchmarks.map((idx) => {
+              const ret = activePoint.indexReturnsPct?.[idx.code] ?? activePoint.benchmarkReturnPct;
+              const val = activePoint.indexValues?.[idx.code] ?? activePoint.benchmarkValue;
+              return (
+                <span key={idx.code} className="inline-flex items-center gap-1.5 text-slate-700">
+                  <span
+                    className="w-2.5 h-0.5 inline-block border-t-2 border-dashed"
+                    style={{ borderColor: idx.color }}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {idx.code}:{' '}
+                    {scaleMode === 'PCT'
+                      ? `${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%`
+                      : formatCompactPkr(val)}
+                  </span>
+                </span>
+              );
+            })}
           </div>
         </div>
       )}
@@ -138,13 +268,13 @@ export function PerformanceComparisonChart({
           viewBox={`0 0 ${width} ${height}`}
           data-testid="performance-line-chart"
           role="img"
-          aria-label="Portfolio performance line graph compared with KMI-30 benchmark"
+          aria-label="Portfolio performance line graph compared with PSX benchmarks"
           className="w-full h-auto block select-none"
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>
             <linearGradient id="mizanPortFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#047857" stopOpacity="0.18" />
+              <stop offset="0%" stopColor="#047857" stopOpacity="0.16" />
               <stop offset="100%" stopColor="#047857" stopOpacity="0.01" />
             </linearGradient>
           </defs>
@@ -168,27 +298,39 @@ export function PerformanceComparisonChart({
                   textAnchor="end"
                   className="fill-slate-400 text-[10px] font-mono"
                 >
-                  {formatCompactPkr(tickVal)}
+                  {scaleMode === 'PCT'
+                    ? `${tickVal >= 0 ? '+' : ''}${tickVal.toFixed(0)}%`
+                    : formatCompactPkr(tickVal)}
                 </text>
               </g>
             );
           })}
 
-          {/* Area & Benchmark Line */}
+          {/* Area & Multi-Index Benchmark Lines */}
           {areaPath && <path d={areaPath} fill="url(#mizanPortFill)" />}
-          {benchPoints.length > 1 && (
-            <polyline
-              fill="none"
-              stroke="#64748b"
-              strokeWidth="1.75"
-              strokeDasharray="5 4"
-              points={benchPoints.join(' ')}
-            />
-          )}
+
+          {activeBenchmarks.map((idx) => {
+            const pts = series.map(
+              (p, i) => `${getX(i).toFixed(1)},${getY(getIndexMetric(p, idx.code)).toFixed(1)}`,
+            );
+            if (pts.length < 2) return null;
+            return (
+              <polyline
+                key={idx.code}
+                data-testid={`benchmark-line-${idx.code}`}
+                fill="none"
+                stroke={idx.color}
+                strokeWidth="1.75"
+                strokeDasharray={idx.code === 'KMI30' ? '6 3' : '3 3'}
+                points={pts.join(' ')}
+              />
+            );
+          })}
 
           {/* Portfolio Line */}
           {portPoints.length > 1 && (
             <polyline
+              data-testid="portfolio-line"
               fill="none"
               stroke="#047857"
               strokeWidth="2.5"
@@ -201,8 +343,7 @@ export function PerformanceComparisonChart({
           {/* Hover Vertical Guide & Points */}
           {series.map((p, i) => {
             const x = getX(i);
-            const py = getY(p.portfolioValue);
-            const by = getY(p.benchmarkValue);
+            const py = getY(getPortMetric(p));
             const isHovered = hoverIdx === i || (hoverIdx === null && i === series.length - 1);
             const slotW = series.length > 1 ? plotW / (series.length - 1) : plotW;
             const showXLabel = i === 0 || i === series.length - 1 || i % 2 === 0;
@@ -219,7 +360,17 @@ export function PerformanceComparisonChart({
                       stroke="#cbd5e1"
                       strokeWidth="1"
                     />
-                    <circle cx={x} cy={by} r="3.5" fill="#64748b" stroke="#ffffff" strokeWidth="1.5" />
+                    {activeBenchmarks.map((idx) => (
+                      <circle
+                        key={idx.code}
+                        cx={x}
+                        cy={getY(getIndexMetric(p, idx.code))}
+                        r="3"
+                        fill={idx.color}
+                        stroke="#ffffff"
+                        strokeWidth="1.25"
+                      />
+                    ))}
                     <circle cx={x} cy={py} r="4.5" fill="#047857" stroke="#ffffff" strokeWidth="2" />
                   </>
                 )}
@@ -272,7 +423,7 @@ export function DonutAllocationChart({
 }: DonutAllocationChartProps) {
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
 
-  const radius = 58;
+  const radius = 68;
   const circumference = 2 * Math.PI * radius;
   const totalPct = slices.reduce((s, x) => s + Math.max(0, x.pct), 0) || 100;
 
@@ -299,9 +450,9 @@ export function DonutAllocationChart({
           stacked ? 'items-center gap-4' : 'sm:flex-row items-center gap-4'
         } min-w-0`}
       >
-        <div className="relative w-36 h-36 shrink-0">
+        <div className="relative w-40 h-40 shrink-0">
           <svg
-            viewBox="0 0 160 160"
+            viewBox="0 0 180 180"
             data-testid="donut-allocation-chart"
             role="img"
             aria-label={title}
@@ -309,22 +460,22 @@ export function DonutAllocationChart({
             onMouseLeave={() => setActiveIdx(null)}
           >
             <circle
-              cx="80"
-              cy="80"
+              cx="90"
+              cy="90"
               r={radius}
               fill="none"
               stroke="#f1f5f9"
-              strokeWidth="20"
+              strokeWidth="18"
             />
             {segments.map((seg) => (
               <circle
                 key={`${seg.label}-${seg.idx}`}
-                cx="80"
-                cy="80"
+                cx="90"
+                cy="90"
                 r={radius}
                 fill="none"
                 stroke={seg.color}
-                strokeWidth={activeIdx === seg.idx ? 24 : 20}
+                strokeWidth={activeIdx === seg.idx ? 22 : 18}
                 strokeDasharray={`${seg.dashLen} ${circumference}`}
                 strokeDashoffset={seg.dashOffset}
                 className="transition-all duration-150 cursor-pointer"
@@ -332,11 +483,11 @@ export function DonutAllocationChart({
               />
             ))}
           </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-4 pointer-events-none">
-            <span className="text-[10px] font-medium text-slate-500 truncate max-w-[82px]">
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-5 pointer-events-none">
+            <span className="text-[10px] font-medium text-slate-500 truncate max-w-[96px]">
               {focused ? focused.label : centerLabel}
             </span>
-            <span className="text-xs font-semibold text-slate-900 font-mono tabular-nums mt-0.5 leading-tight">
+            <span className="text-[11px] font-semibold text-slate-900 font-mono tabular-nums mt-0.5 leading-tight">
               {focused ? `${focused.pct.toFixed(1)}%` : centerValue}
             </span>
           </div>

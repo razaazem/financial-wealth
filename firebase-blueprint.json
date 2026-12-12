@@ -273,7 +273,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["UPCOMING", "RECEIVED"]
+          "enum": ["PENDING_CONFIRMATION", "UPCOMING", "RECEIVED"]
         },
         "createdAt": {
           "type": "string",
@@ -391,6 +391,13 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 200
+        },
+        "strategyType": {
+          "type": "string",
+          "enum": ["LONG_TERM", "TRADING_SWING", "DIVIDEND_INCOME", "RETIREMENT"]
+        },
+        "freeCash": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
