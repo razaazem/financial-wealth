@@ -16,10 +16,18 @@ import {
   canAddNewStock,
   computeCapitalDeploymentPlan,
   computeConsolidatedPortfolioTotals,
+  computeDashboardSunburstData,
+  computeDayPnlForHoldings,
+  computeFireProjection,
+  computeFullNetWorthSummary,
+  computeFundTaxYearProjections,
   computeMonthlyDividendSeries,
   computeMutualFundLookThrough,
   computePortfolioShariahAnalysis,
   computeRebalancePlan,
+  computeRetirementProjection,
+  computeSalaryExpenseBudget,
+  computeSalaryInvestmentPlan,
   computeShariahCategoryBreakdown,
   computeTargetWeights,
   detectPendingDividendsForHoldings,
@@ -28,6 +36,7 @@ import {
   filterPortfolioRecords,
   generatePortfolioPerformanceSeries,
   isKmi30RulesPassed,
+  isShariahCompliantStock,
   parseInvestifyCsv,
   reconcileFundImports,
   revalueFundsWithMufapNavs,
@@ -596,6 +605,196 @@ test('computeConsolidatedPortfolioTotals aggregates Long-Term, Trading/Swing, an
     consolidated.totalWealthAllPortfolios,
   );
 });
+
+test('Core-Satellite, Risk Parity, and Barbell target weights sum to 100% with distinct tilts', () => {
+  for (const strategy of ['CORE_SATELLITE', 'RISK_PARITY', 'BARBELL'] as const) {
+    const weights = computeTargetWeights(DEMO_HOLDINGS, KMI30_MAP, strategy);
+    const total = Object.values(weights).reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(total - 100) < 0.25, `${strategy} sum=${total}`);
+    for (const h of DEMO_HOLDINGS) {
+      assert.ok(weights[h.symbol] > 0, `${strategy} ${h.symbol} positive`);
+    }
+  }
+});
+
+test('computeFundTaxYearProjections computes days held and June/July Pakistan tax-return milestones', () => {
+  const sampleFund = {
+    ...DEMO_FUNDS[0],
+    purchaseDate: '2026-01-15',
+  };
+  const proj = computeFundTaxYearProjections(sampleFund, MUFAP_REFERENCE_FUNDS, 18, '2026-12-13', 5);
+  assert.equal(proj.purchaseDate, '2026-01-15');
+  assert.ok(proj.daysHeld >= 330);
+  assert.equal(proj.annualReturnRatePct, 18);
+  assert.equal(proj.milestones.length, 5);
+  assert.equal(proj.milestones[0].juneDate, '2027-06-30');
+  assert.equal(proj.milestones[0].julyReturnDate, '2027-07-01');
+  assert.ok(proj.milestones[0].projectedValue > sampleFund.currentValue);
+  assert.ok(proj.milestones[4].projectedValue > proj.milestones[0].projectedValue);
+});
+
+test('computeDayPnlForHoldings & computeDashboardSunburstData aggregate Day P&L and hierarchical sectors', () => {
+  const pnl = computeDayPnlForHoldings(DEMO_HOLDINGS, KMI30_MAP);
+  assert.ok(pnl.marketValue > 0);
+  assert.ok(pnl.costBasis > 0);
+  assert.equal(Number((pnl.marketValue - pnl.costBasis).toFixed(2)), pnl.totalPnl);
+
+  const sunburst = computeDashboardSunburstData(DEMO_HOLDINGS, KMI30_MAP);
+  assert.ok(sunburst.length >= 5);
+  const sectorWeightSum = sunburst.reduce((s, sec) => s + sec.weightPct, 0);
+  assert.ok(Math.abs(sectorWeightSum - 100) < 0.2);
+});
+
+test('computeFullNetWorthSummary consolidates assets, emergency funds, retirement, loans given & borrowed', () => {
+  const net = computeFullNetWorthSummary({
+    allHoldings: DEMO_HOLDINGS,
+    allFunds: DEMO_FUNDS,
+    allPortfolios: [
+      {
+        id: 'default',
+        ownerId: 'demo',
+        name: 'Main',
+        description: '',
+        freeCash: 100000,
+        createdAt: '2026-01-01',
+      },
+    ],
+    universeMap: KMI30_MAP,
+    loans: [
+      {
+        id: 'l1',
+        ownerId: 'demo',
+        direction: 'GIVEN',
+        counterparty: 'Ali',
+        principalAmount: 200000,
+        remainingAmount: 150000,
+        loanDate: '2026-06-01',
+        dueDate: '2027-06-01',
+        profitRatePct: 0,
+        status: 'ACTIVE',
+        note: 'Friend',
+      },
+      {
+        id: 'l2',
+        ownerId: 'demo',
+        direction: 'BORROWED',
+        counterparty: 'Brother',
+        principalAmount: 50000,
+        remainingAmount: 50000,
+        loanDate: '2026-07-01',
+        dueDate: '2027-01-01',
+        profitRatePct: 0,
+        status: 'ACTIVE',
+        note: 'Short term',
+      },
+    ],
+    wealthSettings: {
+      id: 'default',
+      ownerId: 'demo',
+      emergencyFundManual: 80000,
+      emergencyTargetMonths: 6,
+      retirementFundManual: 120000,
+      monthlySalary: 350000,
+      monthlyExpenses: 175000,
+      extraMonthlyInvestment: 75000,
+      currentAge: 32,
+      retirementAge: 58,
+      expectedAnnualReturnPct: 18,
+      inflationPct: 9,
+      safeWithdrawalPct: 4,
+    },
+  });
+
+  assert.equal(net.loansGivenActive, 150000);
+  assert.equal(net.loansBorrowedActive, 50000);
+  assert.equal(net.freeCashAllPortfolios, 100000);
+  assert.equal(Number((net.grossAssets - net.totalLiabilities).toFixed(2)), net.netWorth);
+});
+
+test('FIRE, Retirement, Salary Investment, and Expense Budget calculators produce consistent math', () => {
+  const fire = computeFireProjection({
+    currentCorpus: 2500000,
+    monthlyExpenses: 150000,
+    monthlyContribution: 100000,
+    annualReturnPct: 18,
+    inflationPct: 9,
+    safeWithdrawalPct: 4,
+    currentAge: 32,
+  });
+  assert.equal(fire.fireNumber, 45000000);
+  assert.ok(fire.yearsToFire !== null && fire.yearsToFire > 0 && fire.yearsToFire <= 25);
+
+  const ret = computeRetirementProjection({
+    currentRetirementBalance: 600000,
+    monthlyContribution: 50000,
+    currentAge: 32,
+    retirementAge: 58,
+    annualReturnPct: 17,
+    inflationPct: 9,
+    safeWithdrawalPct: 4,
+  });
+  assert.equal(ret.yearsToRetirement, 26);
+  assert.ok(ret.projectedNominalCorpus > ret.projectedInflationAdjustedCorpus);
+  assert.ok(ret.estimatedMonthlyPension > 0);
+
+  const salPlan = computeSalaryInvestmentPlan({
+    monthlySalary: 300000,
+    essentialsPct: 50,
+    emergencyPct: 10,
+    psxEquitiesPct: 20,
+    retirementVpsPct: 12,
+    sadaqahOrGoalsPct: 8,
+    expectedAnnualReturnPct: 18,
+  });
+  assert.equal(salPlan.essentialsAmount, 150000);
+  assert.equal(salPlan.psxEquitiesContribution, 60000);
+  assert.equal(salPlan.totalMonthlyInvested, 126000);
+  assert.ok(salPlan.projected10YrCorpus > salPlan.projected5YrCorpus);
+
+  const budget = computeSalaryExpenseBudget({
+    monthlySalary: 300000,
+    actualMonthlyExpenses: 170000,
+    currentEmergencyReserve: 680000,
+    targetEmergencyMonths: 6,
+  });
+  assert.equal(budget.actualMonthlySurplus, 130000);
+  assert.equal(budget.emergencyCoverageMonths, 4.0);
+  assert.equal(budget.status, 'SURPLUS_HEALTHY');
+});
+
+test('suggestDiversificationAdditions strictly excludes conventional banks and PSX_ALL_SHARE stocks', () => {
+  const mixedUniverse = [
+    ...KMI30_UNIVERSE,
+    {
+      ...KMI30_UNIVERSE[0],
+      symbol: 'HBL',
+      name: 'Habib Bank Limited',
+      sector: 'Commercial Banks',
+      shariahCategory: 'Commercial Banks',
+      indexMembership: 'PSX_ALL_SHARE' as const,
+      compliantStatus: 'PSX Listed' as const,
+      psxIndexWeightPct: 9.5,
+    },
+    {
+      ...KMI30_UNIVERSE[0],
+      symbol: 'MCB_CONV',
+      name: 'Conventional Bank Test',
+      sector: 'Commercial Banks',
+      shariahCategory: 'Commercial Banks',
+      indexMembership: 'KMI_ALL_SHARE' as const,
+      compliantStatus: 'KMI All-Share' as const,
+      psxIndexWeightPct: 8.0,
+    },
+  ];
+  assert.equal(isShariahCompliantStock(mixedUniverse[mixedUniverse.length - 1]), false);
+  assert.equal(isShariahCompliantStock(mixedUniverse[mixedUniverse.length - 2]), false);
+  const { suggestions } = suggestDiversificationAdditions(DEMO_HOLDINGS, mixedUniverse, 20);
+  const symbols = suggestions.map((s) => s.stock.symbol);
+  assert.equal(symbols.includes('HBL'), false);
+  assert.equal(symbols.includes('MCB_CONV'), false);
+});
+
+
 
 
 

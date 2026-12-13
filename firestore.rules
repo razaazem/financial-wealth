@@ -101,7 +101,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'id', 'ownerId', 'portfolioId', 'provider', 'fundName', 'accountType', 'riskProfile',
-        'units', 'nav', 'investedAmount', 'currentValue', 'lastUpdatedSource', 'createdAt', 'updatedAt'
+        'units', 'nav', 'investedAmount', 'currentValue', 'purchaseDate', 'lastUpdatedSource', 'createdAt', 'updatedAt'
       ])
       && data.id is string && data.id == fundId && isValidId(data.id)
       && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
@@ -114,6 +114,7 @@ service cloud.firestore {
       && data.nav is number && data.nav >= 0 && data.nav <= 1000000
       && data.investedAmount is number && data.investedAmount >= 0 && data.investedAmount <= 10000000000
       && data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 10000000000
+      && (!('purchaseDate' in data) || (data.purchaseDate is string && data.purchaseDate.size() >= 4 && data.purchaseDate.size() <= 24))
       && data.lastUpdatedSource in ['MANUAL', 'SNAP_UPLOAD', 'MUFAP_SYNC']
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -183,6 +184,58 @@ service cloud.firestore {
       && data.realizedPnl is number && data.realizedPnl >= -100000000000 && data.realizedPnl <= 100000000000
       && data.tradeDate is string && data.tradeDate.size() >= 4 && data.tradeDate.size() <= 24
       && data.note is string && data.note.size() <= 200
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLoanRecord(data, userId, loanId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'direction', 'counterparty', 'principalAmount', 'remainingAmount',
+        'loanDate', 'dueDate', 'profitRatePct', 'status', 'note', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'direction', 'counterparty', 'principalAmount', 'remainingAmount',
+        'loanDate', 'dueDate', 'profitRatePct', 'status', 'note', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == loanId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.direction in ['GIVEN', 'BORROWED']
+      && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 120
+      && data.principalAmount is number && data.principalAmount >= 0 && data.principalAmount <= 10000000000
+      && data.remainingAmount is number && data.remainingAmount >= 0 && data.remainingAmount <= 10000000000
+      && data.loanDate is string && data.loanDate.size() >= 4 && data.loanDate.size() <= 24
+      && data.dueDate is string && data.dueDate.size() <= 24
+      && data.profitRatePct is number && data.profitRatePct >= 0 && data.profitRatePct <= 100
+      && data.status in ['ACTIVE', 'SETTLED']
+      && data.note is string && data.note.size() <= 240
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidWealthSettings(data, userId, settingId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'emergencyFundManual', 'emergencyTargetMonths', 'retirementFundManual',
+        'monthlySalary', 'monthlyExpenses', 'extraMonthlyInvestment', 'currentAge', 'retirementAge',
+        'expectedAnnualReturnPct', 'inflationPct', 'safeWithdrawalPct', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'emergencyFundManual', 'emergencyTargetMonths', 'retirementFundManual',
+        'monthlySalary', 'monthlyExpenses', 'extraMonthlyInvestment', 'currentAge', 'retirementAge',
+        'expectedAnnualReturnPct', 'inflationPct', 'safeWithdrawalPct', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == settingId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.emergencyFundManual is number && data.emergencyFundManual >= 0 && data.emergencyFundManual <= 100000000000
+      && data.emergencyTargetMonths is number && data.emergencyTargetMonths >= 1 && data.emergencyTargetMonths <= 36
+      && data.retirementFundManual is number && data.retirementFundManual >= 0 && data.retirementFundManual <= 100000000000
+      && data.monthlySalary is number && data.monthlySalary >= 0 && data.monthlySalary <= 1000000000
+      && data.monthlyExpenses is number && data.monthlyExpenses >= 0 && data.monthlyExpenses <= 1000000000
+      && data.extraMonthlyInvestment is number && data.extraMonthlyInvestment >= 0 && data.extraMonthlyInvestment <= 1000000000
+      && data.currentAge is number && data.currentAge >= 15 && data.currentAge <= 90
+      && data.retirementAge is number && data.retirementAge >= 25 && data.retirementAge <= 100
+      && data.expectedAnnualReturnPct is number && data.expectedAnnualReturnPct >= -20 && data.expectedAnnualReturnPct <= 100
+      && data.inflationPct is number && data.inflationPct >= 0 && data.inflationPct <= 50
+      && data.safeWithdrawalPct is number && data.safeWithdrawalPct >= 1 && data.safeWithdrawalPct <= 15
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -261,7 +314,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (!('portfolioId' in existing()) || incoming().portfolioId == existing().portfolioId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'portfolioId', 'fundName', 'provider', 'accountType', 'riskProfile', 'units', 'nav', 'investedAmount', 'currentValue', 'lastUpdatedSource', 'updatedAt'
+            'portfolioId', 'fundName', 'provider', 'accountType', 'riskProfile', 'units', 'nav', 'investedAmount', 'currentValue', 'purchaseDate', 'lastUpdatedSource', 'updatedAt'
           ]);
         allow delete: if isVerified() && isOwner(userId) && isValidId(fundId) && existing().ownerId == request.auth.uid;
       }
@@ -318,6 +371,49 @@ service cloud.firestore {
           && incoming().updatedAt == request.time;
         allow update: if false;
         allow delete: if isVerified() && isOwner(userId) && isValidId(tradeId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /loans/{loanId} {
+        allow get: if isOwner(userId) && isValidId(loanId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(loanId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidLoanRecord(incoming(), userId, loanId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOwner(userId) && isValidId(loanId)
+          && isValidLoanRecord(incoming(), userId, loanId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().direction == existing().direction
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'counterparty', 'principalAmount', 'remainingAmount', 'loanDate', 'dueDate', 'profitRatePct', 'status', 'note', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isOwner(userId) && isValidId(loanId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /wealthSettings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(settingId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidWealthSettings(incoming(), userId, settingId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOwner(userId) && isValidId(settingId)
+          && isValidWealthSettings(incoming(), userId, settingId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'emergencyFundManual', 'emergencyTargetMonths', 'retirementFundManual',
+            'monthlySalary', 'monthlyExpenses', 'extraMonthlyInvestment', 'currentAge',
+            'retirementAge', 'expectedAnnualReturnPct', 'inflationPct', 'safeWithdrawalPct', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isOwner(userId) && isValidId(settingId) && existing().ownerId == request.auth.uid;
       }
     }
   }

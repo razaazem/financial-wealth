@@ -27,16 +27,34 @@ import {
 import type {
   DividendRecord,
   FundAccount,
+  LoanRecord,
   PortfolioAccount,
   PriceAlert,
   PsxHolding,
   TaxFilerStatus,
   TradeTransaction,
   UserProfile,
+  WealthSettings,
 } from '../types/portfolio';
 
 const LOCAL_STORAGE_KEY = 'mizan_psx_portfolio_v1';
 const DISMISSED_DIVIDENDS_KEY = 'mizan_psx_dismissed_divs_v1';
+
+export const DEFAULT_WEALTH_SETTINGS: WealthSettings = {
+  id: 'default',
+  ownerId: 'demo',
+  emergencyFundManual: 0,
+  emergencyTargetMonths: 6,
+  retirementFundManual: 0,
+  monthlySalary: 300000,
+  monthlyExpenses: 165000,
+  extraMonthlyInvestment: 60000,
+  currentAge: 32,
+  retirementAge: 60,
+  expectedAnnualReturnPct: 18,
+  inflationPct: 10,
+  safeWithdrawalPct: 4,
+};
 
 export interface LocalPortfolioState {
   taxFilerStatus: TaxFilerStatus;
@@ -49,6 +67,8 @@ export interface LocalPortfolioState {
   dividends: DividendRecord[];
   alerts: PriceAlert[];
   trades: TradeTransaction[];
+  loans: LoanRecord[];
+  wealthSettings: WealthSettings;
 }
 
 export interface CloudPortfolioSnapshot {
@@ -58,6 +78,8 @@ export interface CloudPortfolioSnapshot {
   dividends: DividendRecord[];
   alerts: PriceAlert[];
   trades: TradeTransaction[];
+  loans: LoanRecord[];
+  wealthSettings: WealthSettings;
 }
 
 export function sanitizeId(raw: string): string {
@@ -130,6 +152,10 @@ export function loadLocalPortfolio(): LocalPortfolioState {
           dividends: Array.isArray(parsed.dividends) ? parsed.dividends : DEMO_DIVIDENDS,
           alerts: Array.isArray(parsed.alerts) ? parsed.alerts : DEMO_ALERTS,
           trades: Array.isArray(parsed.trades) ? parsed.trades : [],
+          loans: Array.isArray(parsed.loans) ? parsed.loans : [],
+          wealthSettings: parsed.wealthSettings
+            ? { ...DEFAULT_WEALTH_SETTINGS, ...parsed.wealthSettings }
+            : { ...DEFAULT_WEALTH_SETTINGS },
         };
       }
     }
@@ -148,6 +174,8 @@ export function loadLocalPortfolio(): LocalPortfolioState {
     dividends: DEMO_DIVIDENDS,
     alerts: DEMO_ALERTS,
     trades: [],
+    loans: [],
+    wealthSettings: { ...DEFAULT_WEALTH_SETTINGS },
   };
 }
 
@@ -282,6 +310,8 @@ export function subscribeCloudPortfolio(
     dividends: [],
     alerts: [],
     trades: [],
+    loans: [],
+    wealthSettings: { ...DEFAULT_WEALTH_SETTINGS, ownerId: uid },
   };
   const loaded = {
     portfolios: false,
@@ -290,6 +320,8 @@ export function subscribeCloudPortfolio(
     dividends: false,
     alerts: false,
     trades: false,
+    loans: false,
+    wealthSettings: false,
   };
 
   const emitIfReady = () => {
@@ -299,7 +331,9 @@ export function subscribeCloudPortfolio(
       loaded.funds &&
       loaded.dividends &&
       loaded.alerts &&
-      loaded.trades
+      loaded.trades &&
+      loaded.loans &&
+      loaded.wealthSettings
     ) {
       onUpdate({
         portfolios:
@@ -321,6 +355,8 @@ export function subscribeCloudPortfolio(
         dividends: [...state.dividends],
         alerts: [...state.alerts],
         trades: [...state.trades],
+        loans: [...state.loans],
+        wealthSettings: { ...state.wealthSettings },
       });
     }
   };
@@ -388,6 +424,27 @@ export function subscribeCloudPortfolio(
       },
       (err) => reportError(`users/${uid}/trades`, err),
     ),
+    onSnapshot(
+      query(collection(db, `users/${uid}/loans`), where('ownerId', '==', uid), limit(200)),
+      (snap) => {
+        state.loans = snap.docs.map((d) => ({ ...(d.data() as LoanRecord), id: d.id }));
+        loaded.loans = true;
+        emitIfReady();
+      },
+      (err) => reportError(`users/${uid}/loans`, err),
+    ),
+    onSnapshot(
+      query(collection(db, `users/${uid}/wealthSettings`), where('ownerId', '==', uid), limit(10)),
+      (snap) => {
+        const docSnap = snap.docs[0];
+        state.wealthSettings = docSnap
+          ? { ...DEFAULT_WEALTH_SETTINGS, ...(docSnap.data() as WealthSettings), id: docSnap.id, ownerId: uid }
+          : { ...DEFAULT_WEALTH_SETTINGS, ownerId: uid };
+        loaded.wealthSettings = true;
+        emitIfReady();
+      },
+      (err) => reportError(`users/${uid}/wealthSettings`, err),
+    ),
   ];
 
   return () => {
@@ -447,6 +504,7 @@ export async function syncLocalPortfolioToCloud(
 
     for (const f of localState.funds) {
       const id = sanitizeId(f.id);
+      const cleanPurchaseDate = (f.purchaseDate || '').trim().slice(0, 24);
       writes.push({
         ref: doc(db, `users/${uid}/funds`, id),
         data: {
@@ -461,6 +519,7 @@ export async function syncLocalPortfolioToCloud(
           nav: Math.max(0, Number(f.nav)),
           investedAmount: Math.max(0, Number(f.investedAmount)),
           currentValue: Math.max(0, Number(f.currentValue)),
+          ...(cleanPurchaseDate.length >= 4 ? { purchaseDate: cleanPurchaseDate } : {}),
           lastUpdatedSource: f.lastUpdatedSource,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -532,6 +591,53 @@ export async function syncLocalPortfolioToCloud(
       });
     }
 
+    for (const l of localState.loans) {
+      const id = sanitizeId(l.id);
+      writes.push({
+        ref: doc(db, `users/${uid}/loans`, id),
+        data: {
+          id,
+          ownerId: uid,
+          direction: l.direction === 'BORROWED' ? 'BORROWED' : 'GIVEN',
+          counterparty: l.counterparty.trim().slice(0, 120) || 'Counterparty',
+          principalAmount: Math.max(0, Number(l.principalAmount) || 0),
+          remainingAmount: Math.max(0, Number(l.remainingAmount) || 0),
+          loanDate: (l.loanDate || new Date().toISOString().slice(0, 10)).slice(0, 24),
+          dueDate: (l.dueDate || '').slice(0, 24),
+          profitRatePct: Math.max(0, Math.min(100, Number(l.profitRatePct) || 0)),
+          status: l.status === 'SETTLED' ? 'SETTLED' : 'ACTIVE',
+          note: (l.note || '').slice(0, 240),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+
+    if (localState.wealthSettings) {
+      const ws = localState.wealthSettings;
+      const wsId = sanitizeId(ws.id || 'default');
+      writes.push({
+        ref: doc(db, `users/${uid}/wealthSettings`, wsId),
+        data: {
+          id: wsId,
+          ownerId: uid,
+          emergencyFundManual: Math.max(0, Number(ws.emergencyFundManual) || 0),
+          emergencyTargetMonths: Math.max(1, Math.min(36, Number(ws.emergencyTargetMonths) || 6)),
+          retirementFundManual: Math.max(0, Number(ws.retirementFundManual) || 0),
+          monthlySalary: Math.max(0, Number(ws.monthlySalary) || 0),
+          monthlyExpenses: Math.max(0, Number(ws.monthlyExpenses) || 0),
+          extraMonthlyInvestment: Math.max(0, Number(ws.extraMonthlyInvestment) || 0),
+          currentAge: Math.max(15, Math.min(90, Number(ws.currentAge) || 32)),
+          retirementAge: Math.max(25, Math.min(100, Number(ws.retirementAge) || 60)),
+          expectedAnnualReturnPct: Math.max(-20, Math.min(100, Number(ws.expectedAnnualReturnPct) || 18)),
+          inflationPct: Math.max(0, Math.min(50, Number(ws.inflationPct) || 10)),
+          safeWithdrawalPct: Math.max(1, Math.min(15, Number(ws.safeWithdrawalPct) || 4)),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+
     for (let i = 0; i < writes.length; i += 400) {
       const batch = writeBatch(db);
       for (const item of writes.slice(i, i + 400)) {
@@ -546,7 +652,7 @@ export async function syncLocalPortfolioToCloud(
 
 export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSnapshot> {
   try {
-    const [portfoliosSnap, holdingsSnap, fundsSnap, divSnap, alertSnap, tradesSnap] =
+    const [portfoliosSnap, holdingsSnap, fundsSnap, divSnap, alertSnap, tradesSnap, loansSnap, wsSnap] =
       await Promise.all([
         getDocs(
           query(collection(db, `users/${uid}/portfolios`), where('ownerId', '==', uid), limit(50)),
@@ -566,6 +672,12 @@ export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSn
         getDocs(
           query(collection(db, `users/${uid}/trades`), where('ownerId', '==', uid), limit(200)),
         ),
+        getDocs(
+          query(collection(db, `users/${uid}/loans`), where('ownerId', '==', uid), limit(200)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/wealthSettings`), where('ownerId', '==', uid), limit(10)),
+        ),
       ]);
 
     let portfolios = portfoliosSnap.docs.map((d) => mapPortfolioDoc(d.id, d.data(), uid));
@@ -584,6 +696,11 @@ export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSn
       portfolios = [defaultAccount];
     }
 
+    const wsDoc = wsSnap.docs[0];
+    const wealthSettings: WealthSettings = wsDoc
+      ? { ...DEFAULT_WEALTH_SETTINGS, ...(wsDoc.data() as WealthSettings), id: wsDoc.id, ownerId: uid }
+      : { ...DEFAULT_WEALTH_SETTINGS, ownerId: uid };
+
     return {
       portfolios,
       holdings: holdingsSnap.docs.map((d) => ({ ...(d.data() as PsxHolding), id: d.id })),
@@ -591,6 +708,8 @@ export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSn
       dividends: divSnap.docs.map((d) => ({ ...(d.data() as DividendRecord), id: d.id })),
       alerts: alertSnap.docs.map((d) => ({ ...(d.data() as PriceAlert), id: d.id })),
       trades: tradesSnap.docs.map((d) => ({ ...(d.data() as TradeTransaction), id: d.id })),
+      loans: loansSnap.docs.map((d) => ({ ...(d.data() as LoanRecord), id: d.id })),
+      wealthSettings,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
@@ -827,6 +946,7 @@ export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boo
   const cleanRiskProfile = validProfiles.has(fund.riskProfile) ? fund.riskProfile : 'LOW_RISK_SHARIAH';
   const validSources = new Set(['MANUAL', 'SNAP_UPLOAD', 'MUFAP_SYNC']);
   const cleanSource = validSources.has(fund.lastUpdatedSource) ? fund.lastUpdatedSource : 'MANUAL';
+  const cleanPurchaseDate = (fund.purchaseDate || '').trim().slice(0, 24);
 
   const createPayload = {
     id,
@@ -840,6 +960,7 @@ export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boo
     nav: cleanNav,
     investedAmount: cleanInvested,
     currentValue: cleanCurrentValue,
+    ...(cleanPurchaseDate.length >= 4 ? { purchaseDate: cleanPurchaseDate } : {}),
     lastUpdatedSource: cleanSource,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -859,6 +980,7 @@ export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boo
           nav: cleanNav,
           investedAmount: cleanInvested,
           currentValue: cleanCurrentValue,
+          ...(cleanPurchaseDate.length >= 4 ? { purchaseDate: cleanPurchaseDate } : {}),
           lastUpdatedSource: cleanSource,
           updatedAt: serverTimestamp(),
         });
@@ -1018,3 +1140,117 @@ export async function deleteCloudTrade(uid: string, tradeId: string): Promise<vo
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function upsertCloudLoan(uid: string, loan: LoanRecord, isNew: boolean): Promise<void> {
+  const id = isNew ? sanitizeId(loan.id) : loan.id.trim();
+  const path = `users/${uid}/loans/${id}`;
+  const ref = doc(db, `users/${uid}/loans`, id);
+  const cleanDirection = loan.direction === 'BORROWED' ? 'BORROWED' : 'GIVEN';
+  const cleanCounterparty = loan.counterparty.trim().slice(0, 120) || 'Counterparty';
+  const cleanPrincipal = Math.max(0, Number(loan.principalAmount) || 0);
+  const cleanRemaining = Math.max(0, Number(loan.remainingAmount) || 0);
+  const cleanLoanDate = (loan.loanDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 24);
+  const cleanDueDate = (loan.dueDate || '').trim().slice(0, 24);
+  const cleanProfit = Math.max(0, Math.min(100, Number(loan.profitRatePct) || 0));
+  const cleanStatus = loan.status === 'SETTLED' ? 'SETTLED' : 'ACTIVE';
+  const cleanNote = (loan.note || '').trim().slice(0, 240);
+
+  const createPayload = {
+    id,
+    ownerId: uid,
+    direction: cleanDirection,
+    counterparty: cleanCounterparty,
+    principalAmount: cleanPrincipal,
+    remainingAmount: cleanRemaining,
+    loanDate: cleanLoanDate.length >= 4 ? cleanLoanDate : new Date().toISOString().slice(0, 10),
+    dueDate: cleanDueDate,
+    profitRatePct: cleanProfit,
+    status: cleanStatus,
+    note: cleanNote,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(ref, createPayload);
+    } else {
+      try {
+        await updateDoc(ref, {
+          counterparty: cleanCounterparty,
+          principalAmount: cleanPrincipal,
+          remainingAmount: cleanRemaining,
+          loanDate: createPayload.loanDate,
+          dueDate: cleanDueDate,
+          profitRatePct: cleanProfit,
+          status: cleanStatus,
+          note: cleanNote,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code === 'not-found') {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudLoan(uid: string, loanId: string): Promise<void> {
+  const id = sanitizeId(loanId);
+  const path = `users/${uid}/loans/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/loans`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertCloudWealthSettings(uid: string, settings: WealthSettings): Promise<void> {
+  const id = sanitizeId(settings.id || 'default');
+  const path = `users/${uid}/wealthSettings/${id}`;
+  const ref = doc(db, `users/${uid}/wealthSettings`, id);
+  const payload = {
+    emergencyFundManual: Math.max(0, Number(settings.emergencyFundManual) || 0),
+    emergencyTargetMonths: Math.max(1, Math.min(36, Number(settings.emergencyTargetMonths) || 6)),
+    retirementFundManual: Math.max(0, Number(settings.retirementFundManual) || 0),
+    monthlySalary: Math.max(0, Number(settings.monthlySalary) || 0),
+    monthlyExpenses: Math.max(0, Number(settings.monthlyExpenses) || 0),
+    extraMonthlyInvestment: Math.max(0, Number(settings.extraMonthlyInvestment) || 0),
+    currentAge: Math.max(15, Math.min(90, Number(settings.currentAge) || 32)),
+    retirementAge: Math.max(25, Math.min(100, Number(settings.retirementAge) || 60)),
+    expectedAnnualReturnPct: Math.max(-20, Math.min(100, Number(settings.expectedAnnualReturnPct) || 18)),
+    inflationPct: Math.max(0, Math.min(50, Number(settings.inflationPct) || 10)),
+    safeWithdrawalPct: Math.max(1, Math.min(15, Number(settings.safeWithdrawalPct) || 4)),
+  };
+
+  try {
+    try {
+      await updateDoc(ref, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'not-found') {
+        await setDoc(ref, {
+          id,
+          ownerId: uid,
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        throw err;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

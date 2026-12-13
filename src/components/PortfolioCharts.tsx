@@ -6,6 +6,7 @@ import type {
   PortfolioSeriesPoint,
   PsxIndexCode,
   PsxIndexQuote,
+  SunburstSectorNode,
 } from '../types/portfolio';
 import { formatPkr } from '../utils/portfolioMath';
 
@@ -708,3 +709,493 @@ export function MonthlyDividendBarChart({
     </div>
   );
 }
+
+export function StockSparklineSvg({
+  symbol,
+  oneYearChangePct = 0,
+  changePct = 0,
+  width = 86,
+  height = 24,
+}: {
+  symbol: string;
+  oneYearChangePct?: number;
+  changePct?: number;
+  width?: number;
+  height?: number;
+}) {
+  const seed = symbol.split('').reduce((acc, ch) => acc + ch.charCodeAt(0) * 17, 0);
+  const startVal = 100;
+  const endVal = Math.max(25, 100 * (1 + oneYearChangePct / 100));
+  const steps = 14;
+  const pts: number[] = [];
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    if (i === 0) {
+      pts.push(startVal);
+    } else if (i === steps) {
+      pts.push(endVal * (1 + changePct / 500));
+    } else {
+      const wave =
+        Math.sin(t * Math.PI * 3.1 + (seed % 9)) * 0.045 +
+        Math.cos(t * Math.PI * 5.2 + (seed % 5)) * 0.025;
+      const base = startVal + (endVal - startVal) * Math.pow(t, 0.9);
+      pts.push(Math.max(10, base * (1 + wave)));
+    }
+  }
+
+  const minV = Math.min(...pts);
+  const maxV = Math.max(...pts);
+  const span = Math.max(1, maxV - minV);
+  const coords = pts
+    .map((v, i) => {
+      const x = 2 + (i / steps) * (width - 4);
+      const y = height - 3 - ((v - minV) / span) * (height - 6);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const isPositive = oneYearChangePct >= 0;
+  const stroke = isPositive ? '#047857' : '#be123c';
+
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label={`${symbol} 1-year trend`}
+      className="inline-block overflow-visible"
+    >
+      <polyline
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={coords}
+      />
+    </svg>
+  );
+}
+
+function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  return {
+    x: cx + r * Math.cos(rad),
+    y: cy + r * Math.sin(rad),
+  };
+}
+
+function createDonutArcPath(
+  cx: number,
+  cy: number,
+  rInner: number,
+  rOuter: number,
+  startDeg: number,
+  endDeg: number,
+): string {
+  const safeEnd = Math.min(endDeg, startDeg + 359.7);
+  const p1 = polarToCartesian(cx, cy, rOuter, safeEnd);
+  const p2 = polarToCartesian(cx, cy, rOuter, startDeg);
+  const p3 = polarToCartesian(cx, cy, rInner, startDeg);
+  const p4 = polarToCartesian(cx, cy, rInner, safeEnd);
+  const largeArc = safeEnd - startDeg > 180 ? 1 : 0;
+
+  return [
+    `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`,
+    `A ${rOuter} ${rOuter} 0 ${largeArc} 0 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+    `L ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`,
+    `A ${rInner} ${rInner} 0 ${largeArc} 1 ${p4.x.toFixed(2)} ${p4.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
+
+export function SectorSunburstChart({
+  sectors,
+  totalValue,
+  centerLabel = 'PORTFOLIO',
+  centerPct = 0,
+}: {
+  sectors: SunburstSectorNode[];
+  totalValue: number;
+  centerLabel?: string;
+  centerPct?: number;
+}) {
+  const [hovered, setHovered] = useState<{
+    kind: 'sector' | 'stock';
+    title: string;
+    subtitle: string;
+    value: number;
+    weightPct: number;
+    changePct: number;
+  } | null>(null);
+
+  if (sectors.length === 0 || totalValue <= 0) {
+    return (
+      <div className="py-12 text-center text-xs text-slate-500">
+        Add PSX holdings to inspect the Sarmaya-style sector &amp; stock sunburst map.
+      </div>
+    );
+  }
+
+  const cx = 160;
+  const cy = 160;
+  const innerR1 = 48;
+  const innerR2 = 96;
+  const outerR1 = 98;
+  const outerR2 = 148;
+
+  let currentDeg = 0;
+  const sectorSlices: Array<{
+    sector: SunburstSectorNode;
+    path: string;
+    fill: string;
+    midDeg: number;
+    spanDeg: number;
+    stocks: Array<{
+      stock: SunburstSectorNode['stocks'][number];
+      path: string;
+      fill: string;
+      midDeg: number;
+      spanDeg: number;
+    }>;
+  }> = [];
+
+  for (const sec of sectors) {
+    const spanDeg = Math.max(0.5, (sec.weightPct / 100) * 360);
+    const startDeg = currentDeg;
+    const endDeg = startDeg + spanDeg;
+    const midDeg = startDeg + spanDeg / 2;
+
+    const secFill =
+      sec.changePct >= 1
+        ? '#047857'
+        : sec.changePct > 0
+          ? '#0d9488'
+          : sec.changePct <= -1
+            ? '#991b1b'
+            : sec.changePct < 0
+              ? '#dc2626'
+              : sec.color;
+
+    let stockCursor = startDeg;
+    const secWeightSafe = sec.weightPct > 0 ? sec.weightPct : 1;
+    const stockSlices = sec.stocks.map((st) => {
+      const stSpan = Math.max(0.4, (st.weightPct / secWeightSafe) * spanDeg);
+      const stStart = stockCursor;
+      const stEnd = stStart + stSpan;
+      stockCursor = stEnd;
+      const stFill =
+        st.changePct >= 1
+          ? '#15803d'
+          : st.changePct >= 0
+            ? '#16a34a'
+            : st.changePct <= -1
+              ? '#7f1d1d'
+              : '#b91c1c';
+      return {
+        stock: st,
+        path: createDonutArcPath(cx, cy, outerR1, outerR2, stStart, stEnd),
+        fill: stFill,
+        midDeg: stStart + stSpan / 2,
+        spanDeg: stSpan,
+      };
+    });
+
+    sectorSlices.push({
+      sector: sec,
+      path: createDonutArcPath(cx, cy, innerR1, innerR2, startDeg, endDeg),
+      fill: secFill,
+      midDeg,
+      spanDeg,
+      stocks: stockSlices,
+    });
+    currentDeg = endDeg;
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-col sm:flex-row items-center gap-4">
+        <div className="w-[290px] h-[290px] shrink-0">
+          <svg
+            viewBox="0 0 320 320"
+            data-testid="sector-sunburst-chart"
+            role="img"
+            aria-label="Sarmaya-style two-ring sector and stock performance sunburst chart"
+            className="w-full h-full select-none"
+            onMouseLeave={() => setHovered(null)}
+          >
+            {/* Center Circle */}
+            <circle
+              cx={cx}
+              cy={cy}
+              r={innerR1 - 2}
+              fill={centerPct >= 0 ? '#064e3b' : '#7f1d1d'}
+            />
+            <text
+              x={cx}
+              y={cy - 4}
+              textAnchor="middle"
+              className="fill-white text-[11px] font-bold tracking-tight"
+            >
+              {centerLabel}
+            </text>
+            <text
+              x={cx}
+              y={cy + 12}
+              textAnchor="middle"
+              className="fill-emerald-100 text-[10px] font-mono tabular-nums"
+            >
+              {centerPct >= 0 ? '+' : ''}
+              {centerPct.toFixed(2)}%
+            </text>
+
+            {/* Inner Ring: Sectors */}
+            {sectorSlices.map((s) => {
+              const labelPos = polarToCartesian(cx, cy, (innerR1 + innerR2) / 2, s.midDeg);
+              return (
+                <g key={s.sector.sector}>
+                  <path
+                    d={s.path}
+                    fill={s.fill}
+                    stroke="#ffffff"
+                    strokeWidth="1.5"
+                    className="cursor-pointer transition-opacity hover:opacity-85"
+                    onMouseEnter={() =>
+                      setHovered({
+                        kind: 'sector',
+                        title: s.sector.sector,
+                        subtitle: `${s.sector.stocks.length} Shariah stocks`,
+                        value: s.sector.value,
+                        weightPct: s.sector.weightPct,
+                        changePct: s.sector.changePct,
+                      })
+                    }
+                  />
+                  {s.spanDeg >= 24 && (
+                    <text
+                      x={labelPos.x}
+                      y={labelPos.y + 3}
+                      textAnchor="middle"
+                      className="fill-white text-[8.5px] font-semibold pointer-events-none"
+                    >
+                      {s.sector.sector.length > 10
+                        ? `${s.sector.sector.slice(0, 9)}..`
+                        : s.sector.sector}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Outer Ring: Individual Stocks */}
+            {sectorSlices.flatMap((s) =>
+              s.stocks.map((st) => {
+                const pos = polarToCartesian(cx, cy, (outerR1 + outerR2) / 2, st.midDeg);
+                return (
+                  <g key={`${s.sector.sector}-${st.stock.symbol}`}>
+                    <path
+                      d={st.path}
+                      fill={st.fill}
+                      stroke="#ffffff"
+                      strokeWidth="1.25"
+                      className="cursor-pointer transition-opacity hover:opacity-85"
+                      onMouseEnter={() =>
+                        setHovered({
+                          kind: 'stock',
+                          title: `${st.stock.symbol} — ${st.stock.name}`,
+                          subtitle: `${s.sector.sector} · Total P&L ${st.stock.pnlPct >= 0 ? '+' : ''}${st.stock.pnlPct.toFixed(1)}%`,
+                          value: st.stock.value,
+                          weightPct: st.stock.weightPct,
+                          changePct: st.stock.changePct,
+                        })
+                      }
+                    />
+                    {st.spanDeg >= 13 && (
+                      <text
+                        x={pos.x}
+                        y={pos.y + 3}
+                        textAnchor="middle"
+                        className="fill-white text-[8.5px] font-bold pointer-events-none"
+                      >
+                        {st.stock.symbol}
+                      </text>
+                    )}
+                  </g>
+                );
+              }),
+            )}
+          </svg>
+        </div>
+
+        <div className="flex-1 w-full min-w-0 space-y-2.5">
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
+            <div className="text-[11px] font-medium text-slate-500">
+              {hovered
+                ? hovered.kind === 'sector'
+                  ? 'Hovered Sector'
+                  : 'Hovered Constituent'
+                : 'Hover any sector or stock ring'}
+            </div>
+            {hovered ? (
+              <>
+                <div className="font-semibold text-slate-900 truncate">{hovered.title}</div>
+                <div className="text-[11px] text-slate-500 truncate">{hovered.subtitle}</div>
+                <div className="flex items-center gap-3 font-mono tabular-nums pt-0.5">
+                  <span className="font-semibold text-slate-900">{formatPkr(hovered.value)}</span>
+                  <span className="text-slate-600">{hovered.weightPct.toFixed(1)}% Wt</span>
+                  <span className={hovered.changePct >= 0 ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                    1D {hovered.changePct >= 0 ? '+' : ''}
+                    {hovered.changePct.toFixed(2)}%
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="font-mono tabular-nums text-slate-700">
+                Total Equity: <strong className="text-slate-900">{formatPkr(totalValue)}</strong> across{' '}
+                {sectors.length} Shariah sectors
+              </div>
+            )}
+          </div>
+
+          <div className="divide-y divide-slate-100 max-h-44 overflow-y-auto pr-1">
+            {sectors.slice(0, 6).map((sec) => (
+              <div key={sec.sector} className="py-1.5 flex items-center justify-between text-xs gap-2">
+                <span className="truncate font-medium text-slate-800">{sec.sector}</span>
+                <div className="font-mono tabular-nums shrink-0 flex items-center gap-2">
+                  <span className="text-slate-600">{sec.weightPct.toFixed(1)}%</span>
+                  <span className={sec.changePct >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+                    {sec.changePct >= 0 ? '+' : ''}
+                    {sec.changePct.toFixed(2)}%
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AllocationVerticalBarChart({
+  title,
+  subtitle,
+  bars,
+}: {
+  title: string;
+  subtitle?: string;
+  bars: { label: string; value: number; count: number }[];
+}) {
+  const maxVal = Math.max(1000, ...bars.map((b) => b.value));
+
+  return (
+    <div className="space-y-3 h-full flex flex-col justify-between">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+        {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+      </div>
+
+      {bars.length === 0 ? (
+        <div className="py-8 text-center text-xs text-slate-500">No position data available.</div>
+      ) : (
+        <div
+          data-testid="allocation-vertical-bar-chart"
+          className="h-44 flex items-end gap-2.5 pt-5 pb-2 px-3 bg-slate-50 border border-slate-200 rounded-lg"
+        >
+          {bars.map((b) => {
+            const pctH = Math.max(6, (b.value / maxVal) * 100);
+            return (
+              <div
+                key={b.label}
+                className="flex-1 min-w-[44px] h-full flex flex-col items-center justify-end gap-1.5"
+                title={`${b.label}: ${formatPkr(b.value)} (${b.count} stocks)`}
+              >
+                <span className="text-[10px] font-mono tabular-nums text-slate-600">
+                  {formatCompactPkr(b.value)}
+                </span>
+                <div className="w-full max-w-[36px] flex-1 flex items-end">
+                  <div
+                    className="w-full bg-sky-600 hover:bg-sky-700 rounded-t transition-all"
+                    style={{ height: `${pctH}%` }}
+                  />
+                </div>
+                <span className="text-[10px] font-medium text-slate-600 text-center truncate w-full">
+                  {b.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CapitalGainBarChart({
+  title,
+  subtitle,
+  items,
+}: {
+  title: string;
+  subtitle?: string;
+  items: { symbol: string; gainPct: number; gainPkr: number }[];
+}) {
+  const maxAbs = Math.max(15, ...items.map((x) => Math.abs(x.gainPct)));
+
+  return (
+    <div className="space-y-3 h-full flex flex-col justify-between">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+        {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+      </div>
+
+      {items.length === 0 ? (
+        <div className="py-8 text-center text-xs text-slate-500">No holdings to plot.</div>
+      ) : (
+        <div className="space-y-2 max-h-48 overflow-y-auto pr-1" data-testid="capital-gain-bar-chart">
+          {items.slice(0, 10).map((item) => {
+            const pos = item.gainPct >= 0;
+            const barWidthPct = Math.min(48, (Math.abs(item.gainPct) / maxAbs) * 48);
+            return (
+              <div
+                key={item.symbol}
+                className="grid grid-cols-12 items-center gap-2 text-xs"
+                title={`${item.symbol}: ${pos ? '+' : ''}${formatPkr(item.gainPkr)}`}
+              >
+                <span className="col-span-3 font-semibold text-slate-800 truncate">
+                  {item.symbol}
+                </span>
+                <div className="col-span-6 h-4 bg-slate-100 rounded relative flex items-center">
+                  {/* Center Zero Axis */}
+                  <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-300 z-10" />
+                  {pos ? (
+                    <div
+                      className="h-3 bg-emerald-600 rounded-r absolute left-1/2"
+                      style={{ width: `${Math.max(3, barWidthPct)}%` }}
+                    />
+                  ) : (
+                    <div
+                      className="h-3 bg-rose-600 rounded-l absolute right-1/2"
+                      style={{ width: `${Math.max(3, barWidthPct)}%` }}
+                    />
+                  )}
+                </div>
+                <span
+                  className={`col-span-3 text-right font-mono tabular-nums font-medium ${
+                    pos ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {pos ? '+' : ''}
+                  {item.gainPct.toFixed(1)}%
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+

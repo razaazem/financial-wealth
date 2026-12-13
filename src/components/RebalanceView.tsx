@@ -21,6 +21,7 @@ import {
   canAddNewStock,
   computeCapitalDeploymentPlan,
   formatPkr,
+  isShariahCompliantStock,
   suggestDiversificationAdditions,
 } from '../utils/portfolioMath';
 import { WeightComparisonBarChart, type WeightBarItem } from './PortfolioCharts';
@@ -58,6 +59,21 @@ const STRATEGY_META: { id: RebalanceStrategy; label: string; description: string
     id: 'DIVIDEND_TILT',
     label: 'Dividend Tilt',
     description: 'Tilts capital toward higher trailing Shariah dividend-yielding PSX stocks.',
+  },
+  {
+    id: 'CORE_SATELLITE',
+    label: 'Core-Satellite 75/25',
+    description: 'Allocates 75% to top KMI-30 blue-chip leaders and 25% to high-ROE/dividend satellite growth picks.',
+  },
+  {
+    id: 'RISK_PARITY',
+    label: 'Risk Parity',
+    description: 'Inverse-volatility risk weighting favoring stable 52W spread and lower leverage Shariah equities.',
+  },
+  {
+    id: 'BARBELL',
+    label: 'Barbell 70/30',
+    description: 'Concentrates 70% in defensive high-yield core holdings and 30% in high-momentum alpha leaders.',
   },
   {
     id: 'CUSTOM',
@@ -150,9 +166,10 @@ export function RebalanceView({
   );
 
   const sectorComparison = useMemo(() => {
-    const totalBench = kmi30Universe.reduce((s, st) => s + st.psxIndexWeightPct, 0);
+    const shariahBenchmarkUniverse = kmi30Universe.filter(isShariahCompliantStock);
+    const totalBench = shariahBenchmarkUniverse.reduce((s, st) => s + st.psxIndexWeightPct, 0);
     const benchByCat = new Map<string, number>();
-    for (const st of kmi30Universe) {
+    for (const st of shariahBenchmarkUniverse) {
       benchByCat.set(
         st.shariahCategory,
         (benchByCat.get(st.shariahCategory) ?? 0) +
@@ -796,7 +813,12 @@ export function RebalanceView({
                     <div className="font-semibold text-slate-900 text-sm">
                       {item.stock.symbol}{' '}
                       <span className="text-xs font-normal text-slate-500">
-                        · {item.stock.indexMembership === 'KMI_30' ? 'KMI-30' : 'KSE-100 Shariah'}
+                        ·{' '}
+                        {item.stock.indexMembership === 'KMI_30'
+                          ? 'KMI-30'
+                          : item.stock.indexMembership === 'KSE_100_SHARIAH'
+                            ? 'KSE-100 Shariah'
+                            : 'KMI All-Share'}
                       </span>
                     </div>
                     <div className="text-xs text-slate-600 truncate max-w-[210px]">

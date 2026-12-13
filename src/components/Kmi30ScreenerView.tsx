@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Plus, Search, ShieldCheck, X } from 'lucide-react';
+import { Check, ExternalLink, Plus, Search, ShieldCheck, X } from 'lucide-react';
 import type { Kmi30Stock, PsxHolding } from '../types/portfolio';
 import { SHARIAH_CATEGORIES } from '../data/kmi30Universe';
 import {
@@ -8,6 +8,7 @@ import {
   formatPkr,
   isKmi30RulesPassed,
 } from '../utils/portfolioMath';
+import { StockSparklineSvg } from './PortfolioCharts';
 
 interface Kmi30ScreenerViewProps {
   kmi30Universe: Kmi30Stock[];
@@ -612,26 +613,38 @@ export function Kmi30ScreenerView({
                           : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        {isHeld ? (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStock(s)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"
+                        <div className="inline-flex items-center gap-1.5">
+                          <a
+                            href={`https://dps.psx.com.pk/company/${encodeURIComponent(s.symbol)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open ${s.symbol} on DPS PSX`}
+                            title={`Open ${s.symbol} on DPS PSX`}
+                            className="p-1.5 text-slate-500 hover:text-emerald-800 rounded hover:bg-slate-100"
                           >
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Ratios</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleQuickAdd(s)}
-                            aria-label={`Add ${s.symbol} to portfolio`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
-                          >
-                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Add</span>
-                          </button>
-                        )}
+                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          </a>
+                          {isHeld ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedStock(s)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"
+                            >
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Ratios</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAdd(s)}
+                              aria-label={`Add ${s.symbol} to portfolio`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Add</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -739,30 +752,90 @@ export function Kmi30ScreenerView({
               </div>
             </div>
 
-            {/* 52-Week Price Position Bar (DPS PSX style) */}
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5 text-xs">
-              <div className="flex justify-between text-slate-600">
-                <span>52W Low: {selectedStock.low52w}</span>
-                <span className="font-medium text-slate-900">
-                  52-Week Price Band Position
-                </span>
-                <span>52W High: {selectedStock.high52w}</span>
-              </div>
-              <div className="h-2 bg-slate-200 rounded-full relative overflow-hidden">
-                <div
-                  className="h-full bg-emerald-700 rounded-full"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.max(
-                        4,
-                        ((selectedStock.price - selectedStock.low52w) /
-                          Math.max(1, selectedStock.high52w - selectedStock.low52w)) *
+            {/* 52-Week Price Position Bar + 1Y Sparkline + External Links */}
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex-1 min-w-[200px] space-y-1.5">
+                  <div className="flex justify-between text-slate-600">
+                    <span>52W Low: {selectedStock.low52w}</span>
+                    <span className="font-medium text-slate-900">
+                      52-Week Price Band Position
+                    </span>
+                    <span>52W High: {selectedStock.high52w}</span>
+                  </div>
+                  <div className="h-2 bg-slate-200 rounded-full relative overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-700 rounded-full"
+                      style={{
+                        width: `${Math.min(
                           100,
-                      ),
-                    )}%`,
-                  }}
-                />
+                          Math.max(
+                            4,
+                            ((selectedStock.price - selectedStock.low52w) /
+                              Math.max(1, selectedStock.high52w - selectedStock.low52w)) *
+                              100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pl-3 border-l border-slate-200">
+                  <span className="text-slate-500 font-medium">1Y Trend</span>
+                  <StockSparklineSvg
+                    symbol={selectedStock.symbol}
+                    oneYearChangePct={selectedStock.oneYearChangePct ?? 0}
+                    changePct={selectedStock.changePct}
+                    width={96}
+                    height={28}
+                  />
+                </div>
+              </div>
+
+              <div
+                data-testid="screener-external-links"
+                className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="font-semibold text-slate-700">Inspect on External Markets:</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`https://dps.psx.com.pk/company/${encodeURIComponent(selectedStock.symbol)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-emerald-50 hover:border-emerald-400"
+                  >
+                    <span>DPS PSX</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                  <a
+                    href={`https://www.tradingview.com/symbols/PSX-${encodeURIComponent(selectedStock.symbol)}/`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-sky-50 hover:border-sky-400"
+                  >
+                    <span>TradingView</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                  <a
+                    href={`https://investify.pk/stocks/${encodeURIComponent(selectedStock.symbol)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-emerald-50 hover:border-emerald-400"
+                  >
+                    <span>Investify</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                  <a
+                    href={`https://sarmaya.pk/stocks/${encodeURIComponent(selectedStock.symbol)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-emerald-50 hover:border-emerald-400"
+                  >
+                    <span>Sarmaya</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                </div>
               </div>
             </div>
 
@@ -775,7 +848,15 @@ export function Kmi30ScreenerView({
                   <div className="flex justify-between">
                     <span className="text-slate-600">Price / Earnings (P/E)</span>
                     <span className="font-mono tabular-nums font-medium">
-                      {selectedStock.ratios.peRatio.toFixed(2)}x
+                      {selectedStock.ratios.peRatio > 0 ? `${selectedStock.ratios.peRatio.toFixed(2)}x` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Earnings Yield (1 / P/E)</span>
+                    <span className="font-mono tabular-nums font-medium text-emerald-800">
+                      {selectedStock.ratios.peRatio > 0
+                        ? `${(100 / selectedStock.ratios.peRatio).toFixed(2)}%`
+                        : '—'}
                     </span>
                   </div>
                   <div className="flex justify-between">

@@ -80,6 +80,22 @@ export function HoldingsView({
 
   const [lookingUpSymbol, setLookingUpSymbol] = useState(false);
 
+  // Holdings Ledger Filter & Sort Controls
+  type HoldingsSortKey =
+    | 'SR_NO'
+    | 'WEIGHT_DESC'
+    | 'WEIGHT_ASC'
+    | 'SHARES_DESC'
+    | 'SHARES_ASC'
+    | 'VALUE_DESC'
+    | 'PNL_DESC';
+  type WeightFilterBand = 'ALL' | 'OVER_10' | 'MID_5_10' | 'UNDER_5';
+
+  const [ledgerSort, setLedgerSort] = useState<HoldingsSortKey>('SR_NO');
+  const [weightBandFilter, setWeightBandFilter] = useState<WeightFilterBand>('ALL');
+  const [minSharesFilter, setMinSharesFilter] = useState('');
+  const [ledgerSearch, setLedgerSearch] = useState('');
+
   const distinctCount = new Set(holdings.map((h) => h.symbol)).size;
   const cleanSymbol = symbol.trim().toUpperCase();
   const selectedUniverseStock = universeMap[cleanSymbol];
@@ -295,6 +311,71 @@ export function HoldingsView({
     (sum, h) => sum + h.shares * (universeMap[h.symbol]?.price ?? h.currentPrice),
     0,
   );
+
+  const enrichedHoldings = useMemo(() => {
+    return holdings.map((h, index) => {
+      const quote = universeMap[h.symbol];
+      const livePrice = quote?.price ?? h.currentPrice;
+      const marketValue = h.shares * livePrice;
+      const costBasis = h.shares * h.avgCost;
+      const pnl = marketValue - costBasis;
+      const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
+      const weightPct = totalValue > 0 ? (marketValue / totalValue) * 100 : 0;
+      return {
+        holding: h,
+        srNo: index + 1,
+        quote,
+        livePrice,
+        marketValue,
+        pnl,
+        pnlPct,
+        weightPct,
+      };
+    });
+  }, [holdings, universeMap, totalValue]);
+
+  const filteredAndSortedHoldings = useMemo(() => {
+    const minSh = Math.max(0, Number(minSharesFilter) || 0);
+    const q = ledgerSearch.trim().toLowerCase();
+
+    const filtered = enrichedHoldings.filter((row) => {
+      if (minSh > 0 && row.holding.shares < minSh) return false;
+      if (weightBandFilter === 'OVER_10' && row.weightPct < 10) return false;
+      if (weightBandFilter === 'MID_5_10' && (row.weightPct < 5 || row.weightPct >= 10)) return false;
+      if (weightBandFilter === 'UNDER_5' && row.weightPct >= 5) return false;
+      if (q) {
+        const hay = `${row.holding.symbol} ${row.holding.name} ${row.quote?.name ?? ''} ${row.holding.shariahCategory}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...filtered];
+    if (ledgerSort === 'SR_NO') {
+      sorted.sort((a, b) => a.srNo - b.srNo);
+    } else if (ledgerSort === 'WEIGHT_DESC') {
+      sorted.sort((a, b) => b.weightPct - a.weightPct);
+    } else if (ledgerSort === 'WEIGHT_ASC') {
+      sorted.sort((a, b) => a.weightPct - b.weightPct);
+    } else if (ledgerSort === 'SHARES_DESC') {
+      sorted.sort((a, b) => b.holding.shares - a.holding.shares);
+    } else if (ledgerSort === 'SHARES_ASC') {
+      sorted.sort((a, b) => a.holding.shares - b.holding.shares);
+    } else if (ledgerSort === 'VALUE_DESC') {
+      sorted.sort((a, b) => b.marketValue - a.marketValue);
+    } else if (ledgerSort === 'PNL_DESC') {
+      sorted.sort((a, b) => b.pnlPct - a.pnlPct);
+    }
+    return sorted;
+  }, [enrichedHoldings, minSharesFilter, ledgerSearch, weightBandFilter, ledgerSort]);
+
+  const filtersActive =
+    weightBandFilter !== 'ALL' ||
+    Boolean(minSharesFilter.trim()) ||
+    Boolean(ledgerSearch.trim()) ||
+    ledgerSort !== 'SR_NO';
+
+  const filteredValueSum = filteredAndSortedHoldings.reduce((s, r) => s + r.marketValue, 0);
 
   const totalRealizedPnl = trades
     .filter((t) => t.side === 'SELL')
@@ -651,6 +732,93 @@ export function HoldingsView({
           </div>
         </div>
 
+        {/* Holdings Filter & Sort Controls (Sr. No, Weight %, No. of Shares) */}
+        {holdings.length > 0 && (
+          <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                <span>Sort:</span>
+                <select
+                  data-testid="holdings-sort-select"
+                  aria-label="Sort holdings by percentage, shares, or serial number"
+                  value={ledgerSort}
+                  onChange={(e) => setLedgerSort(e.target.value as HoldingsSortKey)}
+                  className="h-8 px-2.5 bg-white border border-slate-300 rounded-lg text-xs font-medium"
+                >
+                  <option value="SR_NO">Sr. No (# Order)</option>
+                  <option value="WEIGHT_DESC">Weight % (High → Low)</option>
+                  <option value="WEIGHT_ASC">Weight % (Low → High)</option>
+                  <option value="SHARES_DESC">No. of Shares (High → Low)</option>
+                  <option value="SHARES_ASC">No. of Shares (Low → High)</option>
+                  <option value="VALUE_DESC">Market Value (High → Low)</option>
+                  <option value="PNL_DESC">P&amp;L % (Best First)</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                <span>Weight %:</span>
+                <select
+                  data-testid="holdings-weight-filter"
+                  aria-label="Filter holdings by portfolio percentage weight"
+                  value={weightBandFilter}
+                  onChange={(e) => setWeightBandFilter(e.target.value as WeightFilterBand)}
+                  className="h-8 px-2.5 bg-white border border-slate-300 rounded-lg text-xs font-medium"
+                >
+                  <option value="ALL">All Weights</option>
+                  <option value="OVER_10">&ge; 10% Core</option>
+                  <option value="MID_5_10">5% – 10% Mid</option>
+                  <option value="UNDER_5">&lt; 5% Small</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                <span>Min Shares:</span>
+                <input
+                  data-testid="holdings-min-shares-input"
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  aria-label="Filter minimum number of shares"
+                  value={minSharesFilter}
+                  onChange={(e) => setMinSharesFilter(e.target.value)}
+                  className="w-20 h-8 px-2 bg-white border border-slate-300 rounded-lg text-xs font-mono tabular-nums"
+                />
+              </label>
+
+              <input
+                data-testid="holdings-search-input"
+                type="search"
+                aria-label="Search ticker or sector in holdings"
+                placeholder="Filter ticker or sector..."
+                value={ledgerSearch}
+                onChange={(e) => setLedgerSearch(e.target.value)}
+                className="w-40 h-8 px-2.5 bg-white border border-slate-300 rounded-lg text-xs"
+              />
+            </div>
+
+            <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600">
+              <span data-testid="holdings-filtered-count">
+                Showing {filteredAndSortedHoldings.length} of {holdings.length}
+                {filtersActive ? ` · Filtered Value: ${formatPkr(filteredValueSum)}` : ''}
+              </span>
+              {filtersActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLedgerSort('SR_NO');
+                    setWeightBandFilter('ALL');
+                    setMinSharesFilter('');
+                    setLedgerSearch('');
+                  }}
+                  className="font-sans font-medium text-emerald-800 hover:underline"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {editingHolding && (
           <div
             ref={editPanelRef}
@@ -828,132 +996,126 @@ export function HoldingsView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
+            <table className="w-full text-left border-collapse text-sm" data-testid="holdings-ledger-table">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-3 text-center">Sr. No</th>
                   <th className="py-3 px-4">Symbol</th>
                   <th className="py-3 px-4">Shariah Category</th>
-                  <th className="py-3 px-4 text-right">Shares</th>
-                  <th className="py-3 px-4 text-right">Avg Cost</th>
-                  <th className="py-3 px-4 text-right">Live Price</th>
-                  <th className="py-3 px-4 text-right">Market Value</th>
-                  <th className="py-3 px-4 text-right">P&amp;L</th>
-                  <th className="py-3 px-4 text-right">Yield</th>
+                  <th className="py-3 px-3 text-right">Shares</th>
+                  <th className="py-3 px-3 text-right">Weight %</th>
+                  <th className="py-3 px-3 text-right">Avg Cost</th>
+                  <th className="py-3 px-3 text-right">Live Price</th>
+                  <th className="py-3 px-3 text-right">Market Value</th>
+                  <th className="py-3 px-3 text-right">P&amp;L</th>
                   <th className="py-3 px-4 text-right">Trade &amp; Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {holdings.map((h) => {
-                  const quote = universeMap[h.symbol];
-                  const livePrice = quote?.price ?? h.currentPrice;
-                  const marketValue = h.shares * livePrice;
-                  const costBasis = h.shares * h.avgCost;
-                  const pnl = marketValue - costBasis;
-                  const pnlPct = costBasis > 0 ? (pnl / costBasis) * 100 : 0;
-                  const isEditing = editingId === h.id;
-
-                  return (
-                    <tr
-                      key={h.id}
-                      className={`transition-colors ${isEditing ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}
-                    >
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">{h.symbol}</div>
-                        <div className="text-xs text-slate-500 truncate max-w-[180px]">
-                          {quote?.name || h.name} ·{' '}
-                          {quote?.shariahScreening.compliantStatus || (h.isKmi30 ? 'KMI-30' : 'PSX Listed')}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">{h.shariahCategory}</td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums">
-                        {h.shares.toLocaleString()}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                        {h.avgCost.toFixed(2)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
-                        <div>{livePrice.toFixed(2)}</div>
-                        {quote && (
-                          <div className="text-[11px] font-normal flex items-center justify-end gap-1.5">
-                            <span
-                              className={
-                                quote.changePct >= 0 ? 'text-emerald-700' : 'text-red-700'
-                              }
-                            >
-                              {quote.changePct >= 0 ? '+' : ''}
-                              {quote.changePct.toFixed(2)}%
-                            </span>
-                            {quote.oneYearChangePct !== undefined && (
+                {filteredAndSortedHoldings.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="py-8 px-4 text-center text-xs text-slate-500">
+                      No holdings match your active filter criteria. Click Reset above to view all {holdings.length} stocks.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredAndSortedHoldings.map(({ holding: h, srNo, quote, livePrice, marketValue, pnl, pnlPct, weightPct }) => {
+                    const isEditing = editingId === h.id;
+                    return (
+                      <tr
+                        key={h.id}
+                        data-testid={`holding-row-${h.symbol}`}
+                        className={`transition-colors ${isEditing ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}
+                      >
+                        <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-slate-500">
+                          {srNo}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">{h.symbol}</div>
+                          <div className="text-xs text-slate-500 truncate max-w-[170px]">
+                            {quote?.name || h.name} ·{' '}
+                            {quote?.shariahScreening.compliantStatus || (h.isKmi30 ? 'KMI-30' : 'PSX Listed')}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{h.shariahCategory}</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                          {h.shares.toLocaleString()}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-emerald-800">
+                          {weightPct.toFixed(1)}%
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600">
+                          {h.avgCost.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
+                          <div>{livePrice.toFixed(2)}</div>
+                          {quote && (
+                            <div className="text-[11px] font-normal flex items-center justify-end gap-1.5">
                               <span
                                 className={
-                                  quote.oneYearChangePct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                  quote.changePct >= 0 ? 'text-emerald-700' : 'text-red-700'
                                 }
                               >
-                                (1Y {quote.oneYearChangePct >= 0 ? '+' : ''}
-                                {quote.oneYearChangePct.toFixed(0)}%)
+                                {quote.changePct >= 0 ? '+' : ''}
+                                {quote.changePct.toFixed(2)}%
                               </span>
-                            )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                          {formatPkr(marketValue)}
+                        </td>
+                        <td
+                          className={`py-3 px-3 text-right font-mono tabular-nums font-medium ${
+                            pnl >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {pnl >= 0 ? '+' : ''}
+                          {formatPkr(pnl)} ({pnlPct >= 0 ? '+' : ''}
+                          {pnlPct.toFixed(1)}%)
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`Buy ${h.symbol}`}
+                              onClick={() => prefillRowTrade(h, 'BUY')}
+                              className="px-2 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
+                            >
+                              Buy
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Sell ${h.symbol}`}
+                              onClick={() => prefillRowTrade(h, 'SELL')}
+                              className="px-2 py-1 text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100"
+                            >
+                              Sell
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${h.symbol}`}
+                              data-testid={`edit-holding-${h.symbol}`}
+                              onClick={() => startEdit(h)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 hover:text-slate-900"
+                            >
+                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${h.symbol}`}
+                              onClick={() => onDeleteHolding(h.id)}
+                              className="p-1.5 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
+                            >
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
+                            </button>
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
-                        {formatPkr(marketValue)}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono tabular-nums font-medium ${
-                          pnl >= 0 ? 'text-emerald-700' : 'text-red-700'
-                        }`}
-                      >
-                        {pnl >= 0 ? '+' : ''}
-                        {formatPkr(pnl)} ({pnlPct >= 0 ? '+' : ''}
-                        {pnlPct.toFixed(1)}%)
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                        {quote && quote.ratios.dividendYieldPct > 0
-                          ? `${quote.ratios.dividendYieldPct.toFixed(1)}%`
-                          : '—'}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`Buy ${h.symbol}`}
-                            onClick={() => prefillRowTrade(h, 'BUY')}
-                            className="px-2 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
-                          >
-                            Buy
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Sell ${h.symbol}`}
-                            onClick={() => prefillRowTrade(h, 'SELL')}
-                            className="px-2 py-1 text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100"
-                          >
-                            Sell
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Edit ${h.symbol}`}
-                            data-testid={`edit-holding-${h.symbol}`}
-                            onClick={() => startEdit(h)}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded hover:bg-slate-200 hover:text-slate-900"
-                          >
-                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${h.symbol}`}
-                            onClick={() => onDeleteHolding(h.id)}
-                            className="p-1.5 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
-                          >
-                            <Trash2 className="w-4 h-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

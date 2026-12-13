@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
+  Calculator,
   CloudUpload,
   Download,
   FolderKanban,
@@ -24,6 +25,7 @@ import { Kmi30ScreenerView } from './components/Kmi30ScreenerView';
 import { RebalanceView } from './components/RebalanceView';
 import { FundsRetirementView } from './components/FundsRetirementView';
 import { DividendsAlertsView } from './components/DividendsAlertsView';
+import { WealthCalculatorsView } from './components/WealthCalculatorsView';
 import { SnapshotImportModal } from './components/SnapshotImportModal';
 import { PortfolioManagerModal } from './components/PortfolioManagerModal';
 import {
@@ -50,6 +52,7 @@ import {
   deleteCloudDividend,
   deleteCloudFund,
   deleteCloudHolding,
+  deleteCloudLoan,
   deleteCloudPortfolioCascade,
   deleteCloudTrade,
   ensureDefaultCloudPortfolio,
@@ -68,7 +71,9 @@ import {
   upsertCloudDividend,
   upsertCloudFund,
   upsertCloudHolding,
+  upsertCloudLoan,
   upsertCloudPortfolio,
+  upsertCloudWealthSettings,
 } from './services/portfolioStore';
 import type {
   DividendAnnouncement,
@@ -77,6 +82,7 @@ import type {
   ExtractedHoldingDraft,
   FundAccount,
   Kmi30Stock,
+  LoanRecord,
   MarketSyncStatus,
   MufapFundNav,
   PortfolioAccount,
@@ -86,9 +92,17 @@ import type {
   RebalanceRow,
   TaxFilerStatus,
   TradeTransaction,
+  WealthSettings,
 } from './types/portfolio';
 
-type NavTab = 'overview' | 'holdings' | 'screener' | 'rebalance' | 'funds' | 'dividends';
+type NavTab =
+  | 'overview'
+  | 'holdings'
+  | 'screener'
+  | 'rebalance'
+  | 'funds'
+  | 'dividends'
+  | 'wealth';
 
 const TAB_LABELS: Record<NavTab, string> = {
   overview: 'Dashboard',
@@ -97,6 +111,7 @@ const TAB_LABELS: Record<NavTab, string> = {
   rebalance: 'Diversify',
   funds: 'Funds',
   dividends: 'Dividends',
+  wealth: 'Wealth & Plan',
 };
 
 function AppShell() {
@@ -140,6 +155,10 @@ function AppShell() {
   const [dividends, setDividends] = useState<DividendRecord[]>(initialLocal.dividends);
   const [alerts, setAlerts] = useState<PriceAlert[]>(initialLocal.alerts);
   const [trades, setTrades] = useState<TradeTransaction[]>(initialLocal.trades);
+  const [loans, setLoans] = useState<LoanRecord[]>(initialLocal.loans);
+  const [wealthSettings, setWealthSettings] = useState<WealthSettings>(
+    initialLocal.wealthSettings,
+  );
   const [dismissedDividendKeys, setDismissedDividendKeys] = useState<Set<string>>(() =>
     loadDismissedDividendKeys(),
   );
@@ -168,6 +187,8 @@ function AppShell() {
         dividends,
         alerts,
         trades,
+        loans,
+        wealthSettings,
       });
     }
   }, [
@@ -182,6 +203,8 @@ function AppShell() {
     dividends,
     alerts,
     trades,
+    loans,
+    wealthSettings,
   ]);
 
   // Real-Time Auth listener & Firestore onSnapshot subscription for every Google user
@@ -228,6 +251,8 @@ function AppShell() {
               setDividends(cloudData.dividends);
               setAlerts(cloudData.alerts);
               setTrades(cloudData.trades);
+              setLoans(cloudData.loans);
+              setWealthSettings(cloudData.wealthSettings);
               setCloudLoading(false);
             },
             (errMsg) => {
@@ -253,6 +278,8 @@ function AppShell() {
         setDividends(local.dividends);
         setAlerts(local.alerts);
         setTrades(local.trades);
+        setLoans(local.loans);
+        setWealthSettings(local.wealthSettings);
         setCloudLoading(false);
       }
     });
@@ -933,12 +960,43 @@ function AppShell() {
         nav: f.nav,
         investedAmount: f.investedAmount,
         currentValue: f.currentValue,
+        purchaseDate: f.purchaseDate,
         lastUpdatedSource: 'SNAP_UPLOAD',
       });
     }
     showToast(
       `Imported ${importedHoldings.length} PSX holdings and ${importedFunds.length} fund accounts.`,
     );
+  }
+
+  async function handleUpsertLoan(loan: LoanRecord, isNew: boolean) {
+    const cleanLoan: LoanRecord = {
+      ...loan,
+      ownerId: user?.uid ?? loan.ownerId ?? 'demo',
+    };
+    if (user) await upsertCloudLoan(user.uid, cleanLoan, isNew);
+    setLoans((prev) =>
+      isNew
+        ? [cleanLoan, ...prev]
+        : prev.map((item) => (item.id === cleanLoan.id ? cleanLoan : item)),
+    );
+    showToast(
+      isNew
+        ? `Logged ${cleanLoan.direction === 'GIVEN' ? 'loan given to' : 'loan borrowed from'} ${cleanLoan.counterparty}.`
+        : `Updated loan record for ${cleanLoan.counterparty}.`,
+    );
+  }
+
+  async function handleDeleteLoan(loanId: string) {
+    if (user) await deleteCloudLoan(user.uid, loanId);
+    setLoans((prev) => prev.filter((item) => item.id !== loanId));
+    showToast('Removed loan entry.');
+  }
+
+  async function handleSaveWealthSettings(next: WealthSettings) {
+    if (user) await upsertCloudWealthSettings(user.uid, next);
+    setWealthSettings(next);
+    showToast('Saved personal reserves and wealth planning parameters.');
   }
 
   async function handleSeedCloudSample() {
@@ -953,6 +1011,8 @@ function AppShell() {
       setDividends(cloudData.dividends);
       setAlerts(cloudData.alerts);
       setTrades(cloudData.trades);
+      setLoans(cloudData.loans);
+      setWealthSettings(cloudData.wealthSettings);
       showToast('Starter KMI-30, PQFT & Mahaana portfolio loaded to your cloud account.');
     } finally {
       setCloudLoading(false);
@@ -1000,10 +1060,11 @@ function AppShell() {
     { id: 'rebalance', label: 'Diversify', icon: Scale },
     { id: 'funds', label: 'Funds', icon: Landmark },
     { id: 'dividends', label: 'Dividends', icon: Bell },
+    { id: 'wealth', label: 'Wealth & Plan', icon: Calculator },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
       {/* Compact Top Utility Header */}
       <header className="bg-white border-b border-slate-200 shrink-0">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
@@ -1134,11 +1195,11 @@ function AppShell() {
 
       {/* Primary Top Menu Navigation Bar */}
       <div className="bg-white border-b border-slate-200 sticky top-0 z-30 shrink-0">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-3">
           <nav
             aria-label="Primary Navigation"
             data-testid="top-nav-menu"
-            className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar py-1"
+            className="flex items-center gap-1 overflow-x-auto no-scrollbar py-1 min-w-0"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -1147,8 +1208,11 @@ function AppShell() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    window.scrollTo({ top: 0, behavior: 'instant' });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
                       : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
@@ -1166,7 +1230,7 @@ function AppShell() {
             })}
           </nav>
 
-          <div className="hidden lg:flex items-center gap-3 text-xs text-slate-500 font-mono tabular-nums shrink-0">
+          <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums shrink-0 whitespace-nowrap">
             <span>
               KMI-30{' '}
               <strong className="text-slate-800">
@@ -1182,10 +1246,8 @@ function AppShell() {
               </span>
             </span>
             <span>·</span>
-            <span>{TAB_LABELS[activeTab]}</span>
-            <span>·</span>
             <span>
-              {summary.distinctStockCount} Stocks · {activeFunds.length} Funds
+              {summary.distinctStockCount}S · {activeFunds.length}F
             </span>
           </div>
         </div>
@@ -1376,6 +1438,21 @@ function AppShell() {
             onAddAlert={handleAddAlert}
             onToggleAlert={handleToggleAlert}
             onDeleteAlert={handleDeleteAlert}
+          />
+        )}
+
+        {activeTab === 'wealth' && (
+          <WealthCalculatorsView
+            ownerId={user?.uid ?? 'demo'}
+            allPortfolios={portfolios}
+            allHoldings={holdings}
+            allFunds={funds}
+            universeMap={universeMap}
+            loans={loans}
+            wealthSettings={wealthSettings}
+            onUpsertLoan={handleUpsertLoan}
+            onDeleteLoan={handleDeleteLoan}
+            onSaveWealthSettings={handleSaveWealthSettings}
           />
         )}
       </main>

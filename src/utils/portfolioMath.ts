@@ -9,11 +9,17 @@ import type {
   ExtractedFundDraft,
   ExtractedHoldingDraft,
   ExtractedNavUpdate,
+  FireProjectionResult,
+  FireProjectionRow,
+  FullNetWorthSummary,
   FundAccount,
   FundAssetSlice,
   FundProvider,
+  FundTaxProjectionSummary,
+  FundTaxYearMilestone,
   HoldingSource,
   Kmi30Stock,
+  LoanRecord,
   LookThroughStockExposure,
   MonthlyDividendPoint,
   MufapFundNav,
@@ -29,13 +35,18 @@ import type {
   RebalancePlanSummary,
   RebalanceRow,
   RebalanceStrategy,
+  RetirementProjectionResult,
+  SalaryExpenseBudgetResult,
+  SalaryInvestmentPlan,
   SectorClusterStock,
   SectorComplianceCluster,
   ShariahCategorySlice,
   ShariahScreening,
+  SunburstSectorNode,
   TaxFilerStatus,
   TradeSide,
   TradeTransaction,
+  WealthSettings,
 } from '../types/portfolio';
 import { DEFAULT_PSX_INDICES } from '../data/kmi30Universe';
 
@@ -705,6 +716,89 @@ export function computeTargetWeights(
         rawScores[h.symbol] = catBenchSum > 0 ? (idxW / catBenchSum) * catTarget : catTarget / list.length;
       }
     }
+  } else if (strategy === 'CORE_SATELLITE') {
+    // 75% Core KMI-30 leaders (by market cap / PSX index weight), 25% Satellite high-alpha positions
+    const ranked = [...holdings].sort((a, b) => {
+      const wa = universeMap[a.symbol]?.psxIndexWeightPct ?? 0.5;
+      const wb = universeMap[b.symbol]?.psxIndexWeightPct ?? 0.5;
+      return wb - wa;
+    });
+    const coreCount = Math.max(1, Math.ceil(ranked.length * 0.55));
+    const coreList = ranked.slice(0, coreCount);
+    const satList = ranked.slice(coreCount);
+    const coreBenchSum = coreList.reduce(
+      (s, h) => s + Math.max(0.5, universeMap[h.symbol]?.psxIndexWeightPct ?? 1.0),
+      0,
+    );
+
+    if (satList.length === 0) {
+      for (const h of coreList) {
+        const w = Math.max(0.5, universeMap[h.symbol]?.psxIndexWeightPct ?? 1.0);
+        rawScores[h.symbol] = coreBenchSum > 0 ? (w / coreBenchSum) * 100 : 100 / coreList.length;
+      }
+    } else {
+      for (const h of coreList) {
+        const w = Math.max(0.5, universeMap[h.symbol]?.psxIndexWeightPct ?? 1.0);
+        rawScores[h.symbol] = coreBenchSum > 0 ? (w / coreBenchSum) * 75 : 75 / coreList.length;
+      }
+      const satScores = satList.map((h) => {
+        const q = universeMap[h.symbol];
+        const roe = Math.max(5, q?.ratios.roePct ?? 14);
+        const yld = Math.max(1, q?.ratios.dividendYieldPct ?? 4);
+        return roe * 0.6 + yld * 1.4;
+      });
+      const satSum = satScores.reduce((a, b) => a + b, 0);
+      satList.forEach((h, idx) => {
+        rawScores[h.symbol] = satSum > 0 ? (satScores[idx] / satSum) * 25 : 25 / satList.length;
+      });
+    }
+  } else if (strategy === 'RISK_PARITY') {
+    // Inverse-volatility risk parity proxy using 52W trading spread & debt stability
+    for (const h of holdings) {
+      const q = universeMap[h.symbol];
+      const liveP = Math.max(1, q?.price ?? h.currentPrice);
+      const hi = q?.high52w && q.high52w > liveP ? q.high52w : liveP * 1.2;
+      const lo = q?.low52w && q.low52w > 0 && q.low52w < liveP ? q.low52w : liveP * 0.8;
+      const spreadPct = Math.max(0.14, (hi - lo) / liveP);
+      const debtPenalty = 1 + Math.max(0, (q?.ratios.debtToEquity ?? 0.3) * 0.25);
+      const volProxy = spreadPct * debtPenalty;
+      rawScores[h.symbol] = 1 / volProxy;
+    }
+  } else if (strategy === 'BARBELL') {
+    // 70% Safe Defensive High-Dividend / Large-Cap Core + 30% High-Growth / Cyclical Alpha (skipping weak middle)
+    const scored = holdings.map((h) => {
+      const q = universeMap[h.symbol];
+      const yld = q?.ratios.dividendYieldPct ?? 4;
+      const mcap = q?.ratios.marketCapBln ?? 50;
+      const debt = q?.ratios.debtToEquity ?? 0.3;
+      const defensiveScore = yld * 2.2 + Math.min(20, mcap / 35) - debt * 3;
+      const growthScore = (q?.ratios.roePct ?? 15) + Math.max(0, q?.oneYearChangePct ?? 10) * 0.5;
+      return { holding: h, defensiveScore, growthScore };
+    });
+
+    if (scored.length <= 2) {
+      for (const item of scored) {
+        rawScores[item.holding.symbol] = 100 / scored.length;
+      }
+    } else {
+      const byDefense = [...scored].sort((a, b) => b.defensiveScore - a.defensiveScore);
+      const safeCount = Math.max(1, Math.ceil(scored.length * 0.5));
+      const safeSet = new Set(byDefense.slice(0, safeCount).map((x) => x.holding.symbol));
+      const safeGroup = scored.filter((x) => safeSet.has(x.holding.symbol));
+      const aggressiveGroup = scored.filter((x) => !safeSet.has(x.holding.symbol));
+
+      const safeSum = safeGroup.reduce((s, x) => s + Math.max(1, x.defensiveScore), 0);
+      const aggSum = aggressiveGroup.reduce((s, x) => s + Math.max(1, x.growthScore), 0);
+
+      for (const item of safeGroup) {
+        rawScores[item.holding.symbol] =
+          safeSum > 0 ? (Math.max(1, item.defensiveScore) / safeSum) * 70 : 70 / safeGroup.length;
+      }
+      for (const item of aggressiveGroup) {
+        rawScores[item.holding.symbol] =
+          aggSum > 0 ? (Math.max(1, item.growthScore) / aggSum) * 30 : 30 / aggressiveGroup.length;
+      }
+    }
   } else {
     // CUSTOM
     for (const h of holdings) {
@@ -911,6 +1005,31 @@ export function computeRebalancePlan(params: {
   };
 }
 
+const NON_SHARIAH_SECTOR_TOKENS = [
+  'COMMERCIAL BANKS',
+  'INSURANCE',
+  'TOBACCO',
+  'LEASING COMPANIES',
+  'CLOSE - END MUTUAL FUND',
+  'INV. BANKS',
+];
+
+export function isShariahCompliantStock(stock: Kmi30Stock): boolean {
+  const sectorUpper = (stock.sector || '').toUpperCase();
+  const catUpper = (stock.shariahCategory || '').toUpperCase();
+  const isIslamicBank = catUpper.includes('ISLAMIC BANK');
+
+  if (!isIslamicBank && NON_SHARIAH_SECTOR_TOKENS.some((tok) => sectorUpper.includes(tok) || catUpper.includes(tok))) {
+    return false;
+  }
+
+  return (
+    stock.indexMembership === 'KMI_30' ||
+    stock.indexMembership === 'KSE_100_SHARIAH' ||
+    stock.indexMembership === 'KMI_ALL_SHARE'
+  );
+}
+
 export function suggestDiversificationAdditions(
   holdings: PsxHolding[],
   universe: Kmi30Stock[],
@@ -920,7 +1039,8 @@ export function suggestDiversificationAdditions(
   suggestions: DiversificationSuggestion[];
 } {
   const heldSet = new Set(holdings.map((h) => h.symbol.toUpperCase()));
-  const remainingSlots = Math.max(0, universe.length - heldSet.size);
+  const shariahUniverse = universe.filter(isShariahCompliantStock);
+  const remainingSlots = Math.max(0, shariahUniverse.length - heldSet.size);
 
   const universeMap = Object.fromEntries(universe.map((s) => [s.symbol, s]));
   const totalHoldingsVal = holdings.reduce(
@@ -934,9 +1054,9 @@ export function suggestDiversificationAdditions(
     portfolioCatVal.set(cat, (portfolioCatVal.get(cat) ?? 0) + mv);
   }
 
-  const totalUniverseWeight = universe.reduce((s, st) => s + st.psxIndexWeightPct, 0);
+  const totalUniverseWeight = shariahUniverse.reduce((s, st) => s + st.psxIndexWeightPct, 0);
   const benchCatWeight = new Map<string, number>();
-  for (const st of universe) {
+  for (const st of shariahUniverse) {
     benchCatWeight.set(
       st.shariahCategory,
       (benchCatWeight.get(st.shariahCategory) ?? 0) +
@@ -944,7 +1064,7 @@ export function suggestDiversificationAdditions(
     );
   }
 
-  const candidates = universe
+  const candidates = shariahUniverse
     .filter((s) => !heldSet.has(s.symbol))
     .map((s) => {
       const catBench = benchCatWeight.get(s.shariahCategory) ?? 0;
@@ -954,13 +1074,20 @@ export function suggestDiversificationAdditions(
           : 0;
       const categoryGap = catBench - catPort;
       const missingBonus = catPort === 0 ? 18 : 0;
-      const score = missingBonus + categoryGap + s.psxIndexWeightPct * 1.4 + s.ratios.dividendYieldPct * 0.4;
+      const cappedYield = Math.min(25, Math.max(0, s.ratios.dividendYieldPct));
+      const score = missingBonus + categoryGap + s.psxIndexWeightPct * 1.4 + cappedYield * 0.4;
+      const membershipLabel =
+        s.indexMembership === 'KMI_30'
+          ? 'KMI-30'
+          : s.indexMembership === 'KSE_100_SHARIAH'
+            ? 'KSE-100 Shariah'
+            : 'KMI All-Share';
       const reason =
         catPort === 0
-          ? `Adds missing ${s.shariahCategory} sector (${catBench.toFixed(1)}% PSX weight)`
+          ? `Adds missing ${s.shariahCategory} sector (${catBench.toFixed(1)}% Shariah wt)`
           : categoryGap > 1
             ? `Closes ${categoryGap.toFixed(1)}% underweight in ${s.shariahCategory}`
-            : `High-conviction ${s.indexMembership === 'KMI_30' ? 'KMI-30' : 'KSE-100 Shariah'} weight (${s.psxIndexWeightPct.toFixed(1)}%)`;
+            : `High-conviction ${membershipLabel} weight (${s.psxIndexWeightPct.toFixed(1)}%)`;
 
       return {
         stock: s,
@@ -1841,6 +1968,523 @@ export function computeCapitalDeploymentPlan(params: {
     rebalancePlan,
   };
 }
+
+export function computeFundTaxYearProjections(
+  fund: FundAccount,
+  mufapNavs: MufapFundNav[],
+  customAnnualReturnPct?: number,
+  referenceDateIso?: string,
+  horizonYears = 5,
+): FundTaxProjectionSummary {
+  const refIso = (referenceDateIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const purchaseDate = (fund.purchaseDate || '2026-01-01').slice(0, 10);
+  const refMs = Date.parse(`${refIso}T00:00:00Z`);
+  const purMs = Date.parse(`${purchaseDate}T00:00:00Z`);
+  const daysHeld =
+    Number.isFinite(refMs) && Number.isFinite(purMs) && refMs >= purMs
+      ? Math.max(1, Math.round((refMs - purMs) / 86_400_000))
+      : 1;
+
+  const matched = matchMufapReferenceForAccount(fund, mufapNavs);
+  const defaultByRisk =
+    fund.riskProfile === 'EQUITY_SHARIAH'
+      ? 23.0
+      : fund.riskProfile === 'BALANCED_SHARIAH'
+        ? 18.5
+        : 15.5;
+
+  let annualReturnRatePct = defaultByRisk;
+  if (
+    customAnnualReturnPct !== undefined &&
+    Number.isFinite(customAnnualReturnPct) &&
+    customAnnualReturnPct >= -50 &&
+    customAnnualReturnPct <= 100
+  ) {
+    annualReturnRatePct = customAnnualReturnPct;
+  } else if (matched?.oneYearReturnPct && Number.isFinite(matched.oneYearReturnPct)) {
+    annualReturnRatePct = matched.oneYearReturnPct;
+  } else if (matched?.ytdReturnPct && Number.isFinite(matched.ytdReturnPct) && matched.ytdReturnPct > 0) {
+    annualReturnRatePct = matched.ytdReturnPct;
+  } else if (fund.investedAmount > 0 && fund.currentValue > 0 && daysHeld >= 30) {
+    const ratio = fund.currentValue / fund.investedAmount;
+    const annualized = (Math.pow(ratio, 365 / daysHeld) - 1) * 100;
+    if (Number.isFinite(annualized) && annualized > 0 && annualized <= 55) {
+      annualReturnRatePct = Number(annualized.toFixed(2));
+    }
+  }
+
+  const refDateObj = Number.isFinite(refMs) ? new Date(refMs) : new Date();
+  const refYear = refDateObj.getUTCFullYear();
+  const refMonth = refDateObj.getUTCMonth() + 1; // 1-12
+  // Pakistan fiscal year closes June 30; tax returns filed July onwards
+  const firstTaxCloseYear = refMonth > 6 ? refYear + 1 : refYear;
+
+  const r = annualReturnRatePct / 100;
+  const milestones: FundTaxYearMilestone[] = [];
+  let prevProjectedValue = fund.currentValue;
+
+  for (let i = 0; i < Math.max(1, Math.min(10, horizonYears)); i++) {
+    const fyYear = firstTaxCloseYear + i;
+    const juneDate = `${fyYear}-06-30`;
+    const julyReturnDate = `${fyYear}-07-01`;
+    const targetMs = Date.parse(`${juneDate}T00:00:00Z`);
+    const yearsFromNow = Number(
+      Math.max(0.05, (targetMs - refMs) / (365.25 * 86_400_000)).toFixed(2),
+    );
+    const growthFactor = Math.pow(Math.max(0.1, 1 + r), yearsFromNow);
+    const projectedValue = Number((fund.currentValue * growthFactor).toFixed(2));
+    const projectedProfitSincePurchase = Number(
+      (projectedValue - fund.investedAmount).toFixed(2),
+    );
+    const projectedAnnualGain = Number((projectedValue - prevProjectedValue).toFixed(2));
+    prevProjectedValue = projectedValue;
+
+    const projectedUnits =
+      fund.nav > 0 ? Number((projectedValue / (fund.nav * growthFactor)).toFixed(4)) : fund.units;
+
+    milestones.push({
+      taxYearLabel: `FY${fyYear} (Jun/Jul ${fyYear})`,
+      juneDate,
+      julyReturnDate,
+      yearsFromNow,
+      projectedValue,
+      projectedProfitSincePurchase,
+      projectedAnnualGain,
+      projectedUnits,
+    });
+  }
+
+  const unrealizedProfit = Number((fund.currentValue - fund.investedAmount).toFixed(2));
+  const unrealizedProfitPct =
+    fund.investedAmount > 0 ? Number(((unrealizedProfit / fund.investedAmount) * 100).toFixed(2)) : 0;
+
+  return {
+    purchaseDate,
+    daysHeld,
+    annualReturnRatePct: Number(annualReturnRatePct.toFixed(2)),
+    investedAmount: Number(fund.investedAmount.toFixed(2)),
+    currentValue: Number(fund.currentValue.toFixed(2)),
+    unrealizedProfit,
+    unrealizedProfitPct,
+    milestones,
+  };
+}
+
+export function computeDayPnlForHoldings(
+  holdings: PsxHolding[],
+  universeMap: Record<string, Kmi30Stock>,
+): {
+  marketValue: number;
+  costBasis: number;
+  totalPnl: number;
+  totalPnlPct: number;
+  dayPnl: number;
+  dayPnlPct: number;
+} {
+  let marketValue = 0;
+  let costBasis = 0;
+  let dayPnl = 0;
+
+  for (const h of holdings) {
+    const q = universeMap[h.symbol];
+    const livePrice = q?.price ?? h.currentPrice;
+    const mv = h.shares * livePrice;
+    marketValue += mv;
+    costBasis += h.shares * h.avgCost;
+
+    if (q) {
+      const changePerShare =
+        Math.abs(q.change) > 0
+          ? q.change
+          : livePrice - livePrice / (1 + (q.changePct || 0) / 100);
+      dayPnl += h.shares * changePerShare;
+    }
+  }
+
+  const totalPnl = marketValue - costBasis;
+  const totalPnlPct = costBasis > 0 ? (totalPnl / costBasis) * 100 : 0;
+  const prevMarketValue = marketValue - dayPnl;
+  const dayPnlPct = prevMarketValue > 0 ? (dayPnl / prevMarketValue) * 100 : 0;
+
+  return {
+    marketValue: Number(marketValue.toFixed(2)),
+    costBasis: Number(costBasis.toFixed(2)),
+    totalPnl: Number(totalPnl.toFixed(2)),
+    totalPnlPct: Number(totalPnlPct.toFixed(2)),
+    dayPnl: Number(dayPnl.toFixed(2)),
+    dayPnlPct: Number(dayPnlPct.toFixed(2)),
+  };
+}
+
+const SUNBURST_COLORS = [
+  '#047857',
+  '#0d9488',
+  '#0369a1',
+  '#4f46e5',
+  '#d97706',
+  '#0e7490',
+  '#be123c',
+  '#475569',
+];
+
+export function computeDashboardSunburstData(
+  holdings: PsxHolding[],
+  universeMap: Record<string, Kmi30Stock>,
+): SunburstSectorNode[] {
+  const bySec = new Map<
+    string,
+    {
+      value: number;
+      weightedChangeSum: number;
+      stocks: SunburstSectorNode['stocks'];
+    }
+  >();
+  let totalValue = 0;
+
+  for (const h of holdings) {
+    const q = universeMap[h.symbol];
+    const livePrice = q?.price ?? h.currentPrice;
+    const value = h.shares * livePrice;
+    const cost = h.shares * h.avgCost;
+    const pnlPct = cost > 0 ? ((value - cost) / cost) * 100 : 0;
+    const changePct = q?.changePct ?? 0;
+    const sector = q?.shariahCategory || h.shariahCategory || 'Other Shariah';
+    totalValue += value;
+
+    const bucket = bySec.get(sector) ?? {
+      value: 0,
+      weightedChangeSum: 0,
+      stocks: [],
+    };
+    bucket.value += value;
+    bucket.weightedChangeSum += value * changePct;
+    bucket.stocks.push({
+      symbol: h.symbol,
+      name: q?.name || h.name,
+      value: Number(value.toFixed(2)),
+      weightPct: 0,
+      changePct: Number(changePct.toFixed(2)),
+      pnlPct: Number(pnlPct.toFixed(2)),
+    });
+    bySec.set(sector, bucket);
+  }
+
+  return Array.from(bySec.entries())
+    .map(([sector, data], idx) => ({
+      sector,
+      value: Number(data.value.toFixed(2)),
+      weightPct: totalValue > 0 ? Number(((data.value / totalValue) * 100).toFixed(2)) : 0,
+      changePct: data.value > 0 ? Number((data.weightedChangeSum / data.value).toFixed(2)) : 0,
+      color: SUNBURST_COLORS[idx % SUNBURST_COLORS.length],
+      stocks: data.stocks
+        .map((st) => ({
+          ...st,
+          weightPct: totalValue > 0 ? Number(((st.value / totalValue) * 100).toFixed(2)) : 0,
+        }))
+        .sort((a, b) => b.value - a.value),
+    }))
+    .sort((a, b) => b.value - a.value);
+}
+
+export function computeFullNetWorthSummary(params: {
+  allHoldings: PsxHolding[];
+  allFunds: FundAccount[];
+  allPortfolios: PortfolioAccount[];
+  universeMap: Record<string, Kmi30Stock>;
+  loans: LoanRecord[];
+  wealthSettings: WealthSettings;
+}): FullNetWorthSummary {
+  const { allHoldings, allFunds, allPortfolios, universeMap, loans, wealthSettings } = params;
+
+  const psxTotalAllPortfolios = allHoldings.reduce(
+    (s, h) => s + h.shares * (universeMap[h.symbol]?.price ?? h.currentPrice),
+    0,
+  );
+
+  const retirementVpsTotal = allFunds
+    .filter((f) => f.accountType === 'RETIREMENT_VPS')
+    .reduce((s, f) => s + f.currentValue, 0);
+
+  const liquidEmergencyFunds = allFunds
+    .filter((f) => f.accountType === 'MUTUAL_FUND' && f.riskProfile === 'LOW_RISK_SHARIAH')
+    .reduce((s, f) => s + f.currentValue, 0);
+
+  const mutualFundsNonRetirement = allFunds
+    .filter((f) => f.accountType === 'MUTUAL_FUND')
+    .reduce((s, f) => s + f.currentValue, 0);
+
+  const freeCashAllPortfolios = allPortfolios.reduce(
+    (s, p) => s + Math.max(0, Number(p.freeCash ?? 0) || 0),
+    0,
+  );
+
+  const manualEmergencyCash = Math.max(0, Number(wealthSettings.emergencyFundManual) || 0);
+  const manualRetirementTotal = Math.max(0, Number(wealthSettings.retirementFundManual) || 0);
+
+  const loansGivenActive = loans
+    .filter((l) => l.direction === 'GIVEN' && l.status === 'ACTIVE')
+    .reduce((s, l) => s + Math.max(0, Number(l.remainingAmount) || 0), 0);
+
+  const loansBorrowedActive = loans
+    .filter((l) => l.direction === 'BORROWED' && l.status === 'ACTIVE')
+    .reduce((s, l) => s + Math.max(0, Number(l.remainingAmount) || 0), 0);
+
+  const totalEmergencyReserve = liquidEmergencyFunds + manualEmergencyCash;
+  const totalRetirementWealth = retirementVpsTotal + manualRetirementTotal;
+  const grossAssets =
+    psxTotalAllPortfolios +
+    mutualFundsNonRetirement +
+    retirementVpsTotal +
+    manualEmergencyCash +
+    manualRetirementTotal +
+    freeCashAllPortfolios +
+    loansGivenActive;
+  const totalLiabilities = loansBorrowedActive;
+  const netWorth = grossAssets - totalLiabilities;
+
+  return {
+    psxTotalAllPortfolios: Number(psxTotalAllPortfolios.toFixed(2)),
+    mutualFundsNonRetirement: Number(mutualFundsNonRetirement.toFixed(2)),
+    retirementVpsTotal: Number(retirementVpsTotal.toFixed(2)),
+    manualRetirementTotal: Number(manualRetirementTotal.toFixed(2)),
+    totalRetirementWealth: Number(totalRetirementWealth.toFixed(2)),
+    liquidEmergencyFunds: Number(liquidEmergencyFunds.toFixed(2)),
+    manualEmergencyCash: Number(manualEmergencyCash.toFixed(2)),
+    totalEmergencyReserve: Number(totalEmergencyReserve.toFixed(2)),
+    freeCashAllPortfolios: Number(freeCashAllPortfolios.toFixed(2)),
+    loansGivenActive: Number(loansGivenActive.toFixed(2)),
+    loansBorrowedActive: Number(loansBorrowedActive.toFixed(2)),
+    grossAssets: Number(grossAssets.toFixed(2)),
+    totalLiabilities: Number(totalLiabilities.toFixed(2)),
+    netWorth: Number(netWorth.toFixed(2)),
+  };
+}
+
+export function computeFireProjection(params: {
+  currentCorpus: number;
+  monthlyExpenses: number;
+  monthlyContribution: number;
+  annualReturnPct: number;
+  inflationPct: number;
+  safeWithdrawalPct: number;
+  currentAge: number;
+}): FireProjectionResult {
+  const safeCurrent = Math.max(0, params.currentCorpus);
+  const safeMonthlyExp = Math.max(1000, params.monthlyExpenses);
+  const safeMonthlyContrib = Math.max(0, params.monthlyContribution);
+  const swr = Math.max(2, Math.min(8, params.safeWithdrawalPct || 4)) / 100;
+  const annualReturn = Math.max(-20, Math.min(50, params.annualReturnPct)) / 100;
+  const inflation = Math.max(0, Math.min(35, params.inflationPct)) / 100;
+
+  const annualExpenses = safeMonthlyExp * 12;
+  const fireNumber = Number((annualExpenses / swr).toFixed(0));
+  const leanFireNumber = Number((fireNumber * 0.75).toFixed(0));
+  const fatFireNumber = Number((fireNumber * 1.5).toFixed(0));
+
+  const monthlyPassiveIncomeAtFire = Number(((fireNumber * swr) / 12).toFixed(0));
+  const progressPct = fireNumber > 0 ? Math.min(100, Number(((safeCurrent / fireNumber) * 100).toFixed(1))) : 0;
+
+  let balance = safeCurrent;
+  let totalContributions = safeCurrent;
+  let yearsToFire: number | null = safeCurrent >= fireNumber ? 0 : null;
+  const rows: FireProjectionRow[] = [];
+
+  for (let yr = 0; yr <= 35; yr++) {
+    const inflFactor = Math.pow(1 + inflation, yr);
+    const realValue = Number((balance / inflFactor).toFixed(0));
+    rows.push({
+      year: yr,
+      age: params.currentAge + yr,
+      portfolioValue: Number(balance.toFixed(0)),
+      realValue,
+      totalContributions: Number(totalContributions.toFixed(0)),
+    });
+    if (yearsToFire === null && realValue >= fireNumber) {
+      yearsToFire = yr;
+    }
+    // Step 12 months
+    const monthlyR = Math.pow(1 + annualReturn, 1 / 12) - 1;
+    for (let m = 0; m < 12; m++) {
+      balance = balance * (1 + monthlyR) + safeMonthlyContrib;
+      totalContributions += safeMonthlyContrib;
+    }
+  }
+
+  return {
+    fireNumber,
+    leanFireNumber,
+    fatFireNumber,
+    yearsToFire,
+    fireAge: yearsToFire !== null ? params.currentAge + yearsToFire : null,
+    progressPct,
+    monthlyPassiveIncomeAtFire,
+    rows,
+  };
+}
+
+export function computeRetirementProjection(params: {
+  currentRetirementBalance: number;
+  monthlyContribution: number;
+  currentAge: number;
+  retirementAge: number;
+  annualReturnPct: number;
+  inflationPct: number;
+  safeWithdrawalPct?: number;
+}): RetirementProjectionResult {
+  const years = Math.max(1, Math.min(50, Math.round(params.retirementAge - params.currentAge)));
+  const r = Math.max(-10, Math.min(50, params.annualReturnPct)) / 100;
+  const inf = Math.max(0, Math.min(35, params.inflationPct)) / 100;
+  const swr = Math.max(2, Math.min(8, params.safeWithdrawalPct ?? 4)) / 100;
+  const startBal = Math.max(0, params.currentRetirementBalance);
+  const monthlyContrib = Math.max(0, params.monthlyContribution);
+
+  let balance = startBal;
+  let totalContributed = startBal;
+  const yearlyRows: RetirementProjectionResult['yearlyRows'] = [];
+
+  for (let y = 0; y <= years; y++) {
+    const realBalance = Number((balance / Math.pow(1 + inf, y)).toFixed(0));
+    yearlyRows.push({
+      year: y,
+      age: params.currentAge + y,
+      balance: Number(balance.toFixed(0)),
+      realBalance,
+    });
+    if (y < years) {
+      const mRate = Math.pow(1 + r, 1 / 12) - 1;
+      for (let m = 0; m < 12; m++) {
+        balance = balance * (1 + mRate) + monthlyContrib;
+        totalContributed += monthlyContrib;
+      }
+    }
+  }
+
+  const last = yearlyRows[yearlyRows.length - 1];
+  const projectedNominalCorpus = last?.balance ?? startBal;
+  const projectedInflationAdjustedCorpus = last?.realBalance ?? startBal;
+  const totalInvestmentGrowth = Math.max(0, Number((projectedNominalCorpus - totalContributed).toFixed(0)));
+  const estimatedMonthlyPension = Number(((projectedInflationAdjustedCorpus * swr) / 12).toFixed(0));
+
+  return {
+    yearsToRetirement: years,
+    projectedNominalCorpus,
+    projectedInflationAdjustedCorpus,
+    totalContributed: Number(totalContributed.toFixed(0)),
+    totalInvestmentGrowth,
+    estimatedMonthlyPension,
+    yearlyRows,
+  };
+}
+
+export function computeSalaryInvestmentPlan(params: {
+  monthlySalary: number;
+  essentialsPct?: number;
+  emergencyPct?: number;
+  psxEquitiesPct?: number;
+  retirementVpsPct?: number;
+  sadaqahOrGoalsPct?: number;
+  expectedAnnualReturnPct?: number;
+}): SalaryInvestmentPlan {
+  const sal = Math.max(0, params.monthlySalary);
+  const essentialsPct = Math.max(0, params.essentialsPct ?? 50);
+  const emergencyPct = Math.max(0, params.emergencyPct ?? 10);
+  const psxEquitiesPct = Math.max(0, params.psxEquitiesPct ?? 20);
+  const retirementVpsPct = Math.max(0, params.retirementVpsPct ?? 12);
+  const sadaqahOrGoalsPct = Math.max(0, params.sadaqahOrGoalsPct ?? 8);
+  const totalPct = Math.max(
+    1,
+    essentialsPct + emergencyPct + psxEquitiesPct + retirementVpsPct + sadaqahOrGoalsPct,
+  );
+
+  const norm = (p: number) => (p / totalPct) * 100;
+  const nEss = norm(essentialsPct);
+  const nEmerg = norm(emergencyPct);
+  const nPsx = norm(psxEquitiesPct);
+  const nRet = norm(retirementVpsPct);
+  const nSad = norm(sadaqahOrGoalsPct);
+
+  const amountOf = (p: number) => Number(((sal * p) / 100).toFixed(0));
+  const essentialsAmount = amountOf(nEss);
+  const emergencyContribution = amountOf(nEmerg);
+  const psxEquitiesContribution = amountOf(nPsx);
+  const retirementVpsContribution = amountOf(nRet);
+  const sadaqahOrGoalsContribution = amountOf(nSad);
+
+  const totalMonthlyInvested = emergencyContribution + psxEquitiesContribution + retirementVpsContribution;
+  const savingsRatePct = sal > 0 ? Number(((totalMonthlyInvested / sal) * 100).toFixed(1)) : 0;
+
+  const annualR = Math.max(0, (params.expectedAnnualReturnPct ?? 18) / 100);
+  const monthlyR = Math.pow(1 + annualR, 1 / 12) - 1;
+  const fv = (yrs: number) => {
+    const months = yrs * 12;
+    if (monthlyR <= 0) return totalMonthlyInvested * months;
+    return Number((totalMonthlyInvested * ((Math.pow(1 + monthlyR, months) - 1) / monthlyR)).toFixed(0));
+  };
+
+  return {
+    monthlySalary: sal,
+    essentialsAmount,
+    essentialsPct: Number(nEss.toFixed(1)),
+    emergencyContribution,
+    emergencyPct: Number(nEmerg.toFixed(1)),
+    psxEquitiesContribution,
+    psxEquitiesPct: Number(nPsx.toFixed(1)),
+    retirementVpsContribution,
+    retirementVpsPct: Number(nRet.toFixed(1)),
+    sadaqahOrGoalsContribution,
+    sadaqahOrGoalsPct: Number(nSad.toFixed(1)),
+    totalMonthlyInvested,
+    savingsRatePct,
+    projected5YrCorpus: fv(5),
+    projected10YrCorpus: fv(10),
+    projected20YrCorpus: fv(20),
+  };
+}
+
+export function computeSalaryExpenseBudget(params: {
+  monthlySalary: number;
+  actualMonthlyExpenses: number;
+  currentEmergencyReserve: number;
+  targetEmergencyMonths?: number;
+}): SalaryExpenseBudgetResult {
+  const sal = Math.max(0, params.monthlySalary);
+  const exp = Math.max(0, params.actualMonthlyExpenses);
+  const monthsTarget = Math.max(3, Math.min(24, params.targetEmergencyMonths ?? 6));
+
+  const recommendedNeeds = Number((sal * 0.5).toFixed(0));
+  const recommendedWants = Number((sal * 0.3).toFixed(0));
+  const recommendedSavings = Number((sal * 0.2).toFixed(0));
+  const actualMonthlySurplus = Number((sal - exp).toFixed(0));
+  const actualSavingsRatePct = sal > 0 ? Number(((actualMonthlySurplus / sal) * 100).toFixed(1)) : 0;
+
+  const emergencyFundRequired = Number((Math.max(exp, recommendedNeeds) * monthsTarget).toFixed(0));
+  const currentRes = Math.max(0, params.currentEmergencyReserve);
+  const emergencyCoverageMonths =
+    exp > 0 ? Number((currentRes / exp).toFixed(1)) : monthsTarget;
+  const emergencyGapPkr = Math.max(0, Number((emergencyFundRequired - currentRes).toFixed(0)));
+
+  let status: SalaryExpenseBudgetResult['status'] = 'SURPLUS_HEALTHY';
+  if (actualMonthlySurplus < 0) {
+    status = 'DEFICIT_ALERT';
+  } else if (actualSavingsRatePct < 15) {
+    status = 'TIGHT_BUDGET';
+  }
+
+  return {
+    monthlySalary: sal,
+    actualMonthlyExpenses: exp,
+    recommendedNeeds,
+    recommendedWants,
+    recommendedSavings,
+    actualMonthlySurplus,
+    actualSavingsRatePct,
+    emergencyFundRequired,
+    emergencyCoverageMonths,
+    emergencyGapPkr,
+    status,
+  };
+}
+
 
 
 

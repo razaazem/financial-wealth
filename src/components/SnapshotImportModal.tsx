@@ -367,6 +367,7 @@ export function SnapshotImportModal({
                     <th className="py-2 px-3">Units</th>
                     <th className="py-2 px-3">NAV</th>
                     <th className="py-2 px-3">Current Value</th>
+                    <th className="py-2 px-3">Purchase Date</th>
                     <th className="py-2 px-3 text-right">Remove</th>
                   </tr>
                 </thead>
@@ -379,6 +380,19 @@ export function SnapshotImportModal({
                       <td className="py-2 px-3 font-mono tabular-nums">{f.nav.toFixed(2)}</td>
                       <td className="py-2 px-3 font-mono tabular-nums">
                         PKR {f.currentValue.toLocaleString()}
+                      </td>
+                      <td className="py-2 px-3">
+                        <input
+                          type="date"
+                          aria-label={`Purchase Date for ${f.fundName}`}
+                          value={f.purchaseDate || new Date().toISOString().slice(0, 10)}
+                          onChange={(e) => {
+                            const next = [...draftFunds];
+                            next[idx] = { ...f, purchaseDate: e.target.value };
+                            setDraftFunds(next);
+                          }}
+                          className="px-2 py-1 border border-slate-300 rounded font-mono text-xs"
+                        />
                       </td>
                       <td className="py-2 px-3 text-right">
                         <button

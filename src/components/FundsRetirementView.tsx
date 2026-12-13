@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { Pencil, PieChart, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Fragment, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Calendar, ChevronDown, ChevronUp, Pencil, PieChart, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   FundAccount,
   FundAccountType,
@@ -9,7 +9,12 @@ import type {
   MufapFundNav,
   PsxHolding,
 } from '../types/portfolio';
-import { computeMutualFundLookThrough, formatPkr, matchMufapReferenceForAccount } from '../utils/portfolioMath';
+import {
+  computeFundTaxYearProjections,
+  computeMutualFundLookThrough,
+  formatPkr,
+  matchMufapReferenceForAccount,
+} from '../utils/portfolioMath';
 import { CHART_HEX_PALETTE, DonutAllocationChart } from './PortfolioCharts';
 
 interface FundsRetirementViewProps {
@@ -53,6 +58,8 @@ export function FundsRetirementView({
   onDeleteFund,
   onOpenSnapModal,
 }: FundsRetirementViewProps) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+
   const [provider, setProvider] = useState<FundProvider>('PQFT');
   const [fundName, setFundName] = useState('PQFT Pak-Qatar Islamic Income Fund (Low-Risk Shariah)');
   const [accountType, setAccountType] = useState<FundAccountType>('MUTUAL_FUND');
@@ -60,6 +67,7 @@ export function FundsRetirementView({
   const [units, setUnits] = useState('');
   const [nav, setNav] = useState(String(mufapNavs[0]?.nav ?? '123.5706'));
   const [investedAmount, setInvestedAmount] = useState('');
+  const [purchaseDate, setPurchaseDate] = useState(todayIso);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -73,8 +81,13 @@ export function FundsRetirementView({
   const [editUnits, setEditUnits] = useState('');
   const [editNav, setEditNav] = useState('');
   const [editInvested, setEditInvested] = useState('');
+  const [editPurchaseDate, setEditPurchaseDate] = useState(todayIso);
   const [editErrorMsg, setEditErrorMsg] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Tax-Year Projection State
+  const [expandedTaxProjIds, setExpandedTaxProjIds] = useState<Set<string>>(new Set());
+  const [customProjectionReturnPct, setCustomProjectionReturnPct] = useState<string>('');
 
   const [selectedFundCode, setSelectedFundCode] = useState<string>(
     mufapNavs[0]?.fundCode ?? 'PQIIF',
@@ -161,6 +174,7 @@ export function FundsRetirementView({
         nav: parsedNav,
         investedAmount: safeInvested,
         currentValue,
+        purchaseDate: purchaseDate || todayIso,
         lastUpdatedSource: 'MANUAL',
       });
       setUnits('');
@@ -183,6 +197,7 @@ export function FundsRetirementView({
     setEditUnits(String(f.units));
     setEditNav(String(f.nav));
     setEditInvested(String(f.investedAmount));
+    setEditPurchaseDate(f.purchaseDate || todayIso);
     setTimeout(() => {
       editPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 30);
@@ -235,6 +250,7 @@ export function FundsRetirementView({
           nav: Number(parsedNav.toFixed(4)),
           investedAmount: Number(parsedInvested.toFixed(2)),
           currentValue: updatedValue,
+          purchaseDate: editPurchaseDate || editingFund.purchaseDate || todayIso,
           lastUpdatedSource: isUsingMufapNav ? 'MUFAP_SYNC' : 'MANUAL',
         },
         !isUsingMufapNav,
@@ -327,6 +343,56 @@ export function FundsRetirementView({
       })),
     [lookThrough.combinedAssetMix],
   );
+
+  const customProjRate =
+    customProjectionReturnPct.trim() !== '' && Number.isFinite(Number(customProjectionReturnPct))
+      ? Number(customProjectionReturnPct)
+      : undefined;
+
+  const fundProjectionsById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeFundTaxYearProjections>>();
+    for (const f of funds) {
+      map.set(f.id, computeFundTaxYearProjections(f, mufapNavs, customProjRate));
+    }
+    return map;
+  }, [funds, mufapNavs, customProjRate]);
+
+  const aggregateTaxMilestones = useMemo(() => {
+    if (funds.length === 0) return [];
+    const first = fundProjectionsById.get(funds[0].id);
+    if (!first) return [];
+    return first.milestones.map((m, idx) => {
+      let projectedValue = 0;
+      let projectedProfitSincePurchase = 0;
+      let projectedAnnualGain = 0;
+      for (const f of funds) {
+        const proj = fundProjectionsById.get(f.id);
+        const step = proj?.milestones[idx];
+        if (step) {
+          projectedValue += step.projectedValue;
+          projectedProfitSincePurchase += step.projectedProfitSincePurchase;
+          projectedAnnualGain += step.projectedAnnualGain;
+        }
+      }
+      return {
+        taxYearLabel: m.taxYearLabel,
+        juneDate: m.juneDate,
+        julyReturnDate: m.julyReturnDate,
+        projectedValue: Number(projectedValue.toFixed(2)),
+        projectedProfitSincePurchase: Number(projectedProfitSincePurchase.toFixed(2)),
+        projectedAnnualGain: Number(projectedAnnualGain.toFixed(2)),
+      };
+    });
+  }, [funds, fundProjectionsById]);
+
+  function toggleTaxProjRow(fundId: string) {
+    setExpandedTaxProjIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fundId)) next.delete(fundId);
+      else next.add(fundId);
+      return next;
+    });
+  }
 
   return (
     <div className="space-y-6">
@@ -564,8 +630,20 @@ export function FundsRetirementView({
             />
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-6 flex items-center justify-between gap-3 pt-1">
+          <div className="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-1.5">
+                <span>Purchase Date:</span>
+                <input
+                  id="fund-purchase-date"
+                  data-testid="fund-purchase-date-input"
+                  type="date"
+                  aria-label="Purchase Date"
+                  value={purchaseDate}
+                  onChange={(e) => setPurchaseDate(e.target.value)}
+                  className="px-2 py-1 font-mono bg-slate-50 border border-slate-200 rounded"
+                />
+              </label>
               <label className="inline-flex items-center gap-1.5">
                 <span>Account:</span>
                 <select
@@ -728,6 +806,16 @@ export function FundsRetirementView({
               <div className="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
                   <label className="inline-flex items-center gap-1.5">
+                    <span>Purchase Date:</span>
+                    <input
+                      type="date"
+                      aria-label="Edit Purchase Date"
+                      value={editPurchaseDate}
+                      onChange={(e) => setEditPurchaseDate(e.target.value)}
+                      className="px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
                     <span>Account:</span>
                     <select
                       aria-label="Edit Account Type"
@@ -796,12 +884,12 @@ export function FundsRetirementView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <th className="py-3 px-4">Provider & Fund</th>
-                <th className="py-3 px-4">Type & Risk</th>
+                <th className="py-3 px-4">Purchased On</th>
                 <th className="py-3 px-4 text-right">Units</th>
                 <th className="py-3 px-4 text-right">NAV</th>
                 <th className="py-3 px-4 text-right">Invested</th>
                 <th className="py-3 px-4 text-right">Current Value</th>
-                <th className="py-3 px-4 text-right">Gain / Return</th>
+                <th className="py-3 px-4 text-right">Profit / Loss</th>
                 <th className="py-3 px-4 text-right">Action</th>
               </tr>
             </thead>
@@ -810,83 +898,220 @@ export function FundsRetirementView({
                 const gain = f.currentValue - f.investedAmount;
                 const pct = f.investedAmount > 0 ? (gain / f.investedAmount) * 100 : 0;
                 const isEditingRow = editingFundId === f.id;
+                const proj = fundProjectionsById.get(f.id);
+                const isExpanded = expandedTaxProjIds.has(f.id);
+
                 return (
-                  <tr
-                    key={f.id}
-                    className={`transition-colors ${isEditingRow ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}
-                  >
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-900">{f.fundName}</div>
-                      <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
-                        <span>{PROVIDER_LABELS[f.provider]}</span>
-                        <span>·</span>
-                        <span
-                          className={
-                            f.lastUpdatedSource === 'MUFAP_SYNC'
-                              ? 'text-emerald-700 font-medium'
-                              : 'text-slate-500'
-                          }
-                        >
-                          {f.lastUpdatedSource === 'MUFAP_SYNC'
-                            ? 'Auto-synced MUFAP'
-                            : f.lastUpdatedSource}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600">
-                      {f.accountType === 'RETIREMENT_VPS' ? 'Retirement VPS' : 'Mutual Fund'} ·{' '}
-                      {RISK_LABELS[f.riskProfile]}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {f.units.toLocaleString(undefined, { maximumFractionDigits: 4 })}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {f.nav.toFixed(4)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                      {formatPkr(f.investedAmount)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
-                      {formatPkr(f.currentValue)}
-                    </td>
-                    <td
-                      className={`py-3 px-4 text-right font-mono tabular-nums font-medium ${
-                        gain >= 0 ? 'text-emerald-700' : 'text-red-700'
-                      }`}
+                  <Fragment key={f.id}>
+                    <tr
+                      className={`transition-colors ${isEditingRow ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}
                     >
-                      {gain >= 0 ? '+' : ''}
-                      {formatPkr(gain)} ({pct >= 0 ? '+' : ''}
-                      {pct.toFixed(1)}%)
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label={`Edit ${f.fundName}`}
-                          data-testid={`edit-fund-${f.id}`}
-                          onClick={() => startEditFund(f)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 hover:text-slate-900"
-                        >
-                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${f.fundName}`}
-                          onClick={() => onDeleteFund(f.id)}
-                          className="p-2 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
-                        >
-                          <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{f.fundName}</div>
+                        <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span>{PROVIDER_LABELS[f.provider]}</span>
+                          <span>·</span>
+                          <span>
+                            {f.accountType === 'RETIREMENT_VPS' ? 'Retirement VPS' : 'Mutual Fund'}
+                          </span>
+                          <span>·</span>
+                          <span>{RISK_LABELS[f.riskProfile]}</span>
+                          <span>·</span>
+                          <span
+                            className={
+                              f.lastUpdatedSource === 'MUFAP_SYNC'
+                                ? 'text-emerald-700 font-medium'
+                                : 'text-slate-500'
+                            }
+                          >
+                            {f.lastUpdatedSource === 'MUFAP_SYNC'
+                              ? 'Auto-synced MUFAP'
+                              : f.lastUpdatedSource}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        <div>{proj?.purchaseDate || f.purchaseDate || '2026-01-01'}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {proj ? `${proj.daysHeld} days held` : ''}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
+                        {f.units.toLocaleString(undefined, { maximumFractionDigits: 4 })}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
+                        {f.nav.toFixed(4)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                        {formatPkr(f.investedAmount)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
+                        {formatPkr(f.currentValue)}
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-mono tabular-nums font-medium ${
+                          gain >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {gain >= 0 ? '+' : ''}
+                        {formatPkr(gain)} ({pct >= 0 ? '+' : ''}
+                        {pct.toFixed(1)}%)
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid={`toggle-tax-proj-${f.id}`}
+                            onClick={() => toggleTaxProjRow(f.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"
+                            title="Show Annual June / July Tax Return Value Projections"
+                          >
+                            <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Tax Years</span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Edit ${f.fundName}`}
+                            data-testid={`edit-fund-${f.id}`}
+                            onClick={() => startEditFund(f)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 hover:text-slate-900"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${f.fundName}`}
+                            onClick={() => onDeleteFund(f.id)}
+                            className="p-2 text-slate-500 hover:text-red-700 rounded-lg hover:bg-red-50"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    {isExpanded && proj && (
+                      <tr data-testid={`fund-tax-proj-row-${f.id}`} className="bg-slate-50/80">
+                        <td colSpan={8} className="px-6 py-4">
+                          <div className="space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-slate-900">
+                                {f.fundName} — Annual June 30 / July 1 Tax Return Value Projection (@ {proj.annualReturnRatePct.toFixed(1)}% / yr)
+                              </span>
+                              <span className="font-mono tabular-nums text-slate-600">
+                                Units on {proj.purchaseDate}: {f.units.toLocaleString()} · Invested {formatPkr(proj.investedAmount)} · Now {formatPkr(proj.currentValue)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                              {proj.milestones.map((m) => (
+                                <div
+                                  key={m.juneDate}
+                                  className="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-1"
+                                >
+                                  <div className="font-semibold text-emerald-900">{m.taxYearLabel}</div>
+                                  <div className="text-[11px] text-slate-500 font-mono">
+                                    Return Filing: {m.julyReturnDate}
+                                  </div>
+                                  <div className="text-sm font-bold text-slate-900 font-mono tabular-nums">
+                                    {formatPkr(m.projectedValue)}
+                                  </div>
+                                  <div className="text-[11px] font-mono tabular-nums text-emerald-700">
+                                    Gain: {m.projectedProfitSincePurchase >= 0 ? '+' : ''}
+                                    {formatPkr(m.projectedProfitSincePurchase)}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>
           </table>
         </div>
       </section>
+
+      {/* Portfolio-Wide Annual June / July Tax Return Projections */}
+      {funds.length > 0 && aggregateTaxMilestones.length > 0 && (
+        <section
+          data-testid="funds-tax-year-projections"
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Annual June 30 / July 1 Tax Return Value Projections (Mutual &amp; Pension Funds)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Track invested cost on purchase date, today&apos;s value, and projected closing wealth for FBR June/July tax filings
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+              <span>Override Annual Return %:</span>
+              <input
+                data-testid="tax-projection-return-input"
+                type="number"
+                step="0.5"
+                min="-20"
+                max="60"
+                placeholder="Live MUFAP Avg"
+                value={customProjectionReturnPct}
+                onChange={(e) => setCustomProjectionReturnPct(e.target.value)}
+                className="w-28 h-8 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+              />
+            </label>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-4">Pakistan Tax Year</th>
+                  <th className="py-2.5 px-4">June 30 Closing / July Return Date</th>
+                  <th className="py-2.5 px-4 text-right">Invested Capital</th>
+                  <th className="py-2.5 px-4 text-right">Projected Tax-Year Value</th>
+                  <th className="py-2.5 px-4 text-right">Annual Step Gain</th>
+                  <th className="py-2.5 px-4 text-right">Total Profit Since Purchase</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {aggregateTaxMilestones.map((m) => (
+                  <tr key={m.juneDate} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-4 font-semibold text-slate-900">{m.taxYearLabel}</td>
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">
+                      {m.juneDate} · Return {m.julyReturnDate}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600">
+                      {formatPkr(totalInvested)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                      {formatPkr(m.projectedValue)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700">
+                      +{formatPkr(m.projectedAnnualGain)}
+                    </td>
+                    <td
+                      className={`py-2.5 px-4 text-right font-mono tabular-nums font-semibold ${
+                        m.projectedProfitSincePurchase >= 0 ? 'text-emerald-800' : 'text-red-700'
+                      }`}
+                    >
+                      {m.projectedProfitSincePurchase >= 0 ? '+' : ''}
+                      {formatPkr(m.projectedProfitSincePurchase)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Mutual Fund Holdings % Breakdown & Look-Through Explorer */}
       {selectedFund && (

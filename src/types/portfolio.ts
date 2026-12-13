@@ -114,6 +114,7 @@ export interface FundAccount {
   nav: number;
   investedAmount: number;
   currentValue: number;
+  purchaseDate?: string;
   lastUpdatedSource: FundUpdateSource;
 }
 
@@ -268,6 +269,7 @@ export interface ExtractedFundDraft {
   nav: number;
   investedAmount: number;
   currentValue: number;
+  purchaseDate?: string;
 }
 
 export interface ExtractedNavUpdate {
@@ -342,6 +344,9 @@ export type RebalanceStrategy =
   | 'SECTOR_BALANCED'
   | 'EQUAL_WEIGHT'
   | 'DIVIDEND_TILT'
+  | 'CORE_SATELLITE'
+  | 'RISK_PARITY'
+  | 'BARBELL'
   | 'CUSTOM';
 
 export type RebalanceAction = 'BUY' | 'TRIM' | 'HOLD';
@@ -440,5 +445,157 @@ export interface LookThroughStockExposure {
   fundIndirectValue: number;
   totalValue: number;
   combinedWeightPct: number;
+}
+
+export type LoanDirection = 'GIVEN' | 'BORROWED';
+export type LoanStatus = 'ACTIVE' | 'SETTLED';
+
+export interface LoanRecord {
+  id: string;
+  ownerId: string;
+  direction: LoanDirection;
+  counterparty: string;
+  principalAmount: number;
+  remainingAmount: number;
+  loanDate: string;
+  dueDate: string;
+  profitRatePct: number;
+  status: LoanStatus;
+  note: string;
+}
+
+export interface WealthSettings {
+  id: string;
+  ownerId: string;
+  emergencyFundManual: number;
+  emergencyTargetMonths: number;
+  retirementFundManual: number;
+  monthlySalary: number;
+  monthlyExpenses: number;
+  extraMonthlyInvestment: number;
+  currentAge: number;
+  retirementAge: number;
+  expectedAnnualReturnPct: number;
+  inflationPct: number;
+  safeWithdrawalPct: number;
+}
+
+export interface FundTaxYearMilestone {
+  taxYearLabel: string; // e.g. FY2027 (Jun 30, 2027)
+  juneDate: string;
+  julyReturnDate: string;
+  yearsFromNow: number;
+  projectedValue: number;
+  projectedProfitSincePurchase: number;
+  projectedAnnualGain: number;
+  projectedUnits: number;
+}
+
+export interface FundTaxProjectionSummary {
+  purchaseDate: string;
+  daysHeld: number;
+  annualReturnRatePct: number;
+  investedAmount: number;
+  currentValue: number;
+  unrealizedProfit: number;
+  unrealizedProfitPct: number;
+  milestones: FundTaxYearMilestone[];
+}
+
+export interface SunburstStockNode {
+  symbol: string;
+  name: string;
+  value: number;
+  weightPct: number;
+  changePct: number;
+  pnlPct: number;
+}
+
+export interface SunburstSectorNode {
+  sector: string;
+  value: number;
+  weightPct: number;
+  changePct: number;
+  color: string;
+  stocks: SunburstStockNode[];
+}
+
+export interface FireProjectionRow {
+  year: number;
+  age: number;
+  portfolioValue: number;
+  realValue: number;
+  totalContributions: number;
+}
+
+export interface FireProjectionResult {
+  fireNumber: number;
+  leanFireNumber: number;
+  fatFireNumber: number;
+  yearsToFire: number | null;
+  fireAge: number | null;
+  progressPct: number;
+  monthlyPassiveIncomeAtFire: number;
+  rows: FireProjectionRow[];
+}
+
+export interface RetirementProjectionResult {
+  yearsToRetirement: number;
+  projectedNominalCorpus: number;
+  projectedInflationAdjustedCorpus: number;
+  totalContributed: number;
+  totalInvestmentGrowth: number;
+  estimatedMonthlyPension: number;
+  yearlyRows: { year: number; age: number; balance: number; realBalance: number }[];
+}
+
+export interface SalaryInvestmentPlan {
+  monthlySalary: number;
+  essentialsAmount: number;
+  essentialsPct: number;
+  emergencyContribution: number;
+  emergencyPct: number;
+  psxEquitiesContribution: number;
+  psxEquitiesPct: number;
+  retirementVpsContribution: number;
+  retirementVpsPct: number;
+  sadaqahOrGoalsContribution: number;
+  sadaqahOrGoalsPct: number;
+  totalMonthlyInvested: number;
+  savingsRatePct: number;
+  projected5YrCorpus: number;
+  projected10YrCorpus: number;
+  projected20YrCorpus: number;
+}
+
+export interface SalaryExpenseBudgetResult {
+  monthlySalary: number;
+  actualMonthlyExpenses: number;
+  recommendedNeeds: number;
+  recommendedWants: number;
+  recommendedSavings: number;
+  actualMonthlySurplus: number;
+  actualSavingsRatePct: number;
+  emergencyFundRequired: number;
+  emergencyCoverageMonths: number;
+  emergencyGapPkr: number;
+  status: 'SURPLUS_HEALTHY' | 'TIGHT_BUDGET' | 'DEFICIT_ALERT';
+}
+
+export interface FullNetWorthSummary {
+  psxTotalAllPortfolios: number;
+  mutualFundsNonRetirement: number;
+  retirementVpsTotal: number;
+  manualRetirementTotal: number;
+  totalRetirementWealth: number;
+  liquidEmergencyFunds: number;
+  manualEmergencyCash: number;
+  totalEmergencyReserve: number;
+  freeCashAllPortfolios: number;
+  loansGivenActive: number;
+  loansBorrowedActive: number;
+  grossAssets: number;
+  totalLiabilities: number;
+  netWorth: number;
 }
 
