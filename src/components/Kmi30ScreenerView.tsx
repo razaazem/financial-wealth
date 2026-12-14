@@ -176,7 +176,7 @@ export function Kmi30ScreenerView({
 
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
           <div className="text-xs font-medium text-slate-500">
-            Profitability & Yield (Sarmaya)
+            Profitability &amp; Yield Ratios
           </div>
           <div className="text-xl font-semibold text-slate-900 font-mono tabular-nums">
             ROE {analysis.weightedRoePct.toFixed(1)}% · Yield {analysis.weightedYieldPct.toFixed(2)}%
@@ -209,7 +209,7 @@ export function Kmi30ScreenerView({
               KMI-30 & KSE-100 Shariah Compliance & Financial Ratios
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              DPS PSX & Sarmaya financial ratios alongside Meezan 4-test Shariah screening ·{' '}
+              DPS PSX financial ratios alongside KMI-30 4-test Shariah screening ·{' '}
               {heldSymbols.size} held
             </p>
           </div>
@@ -797,7 +797,7 @@ export function Kmi30ScreenerView({
                 data-testid="screener-external-links"
                 className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2"
               >
-                <span className="font-semibold text-slate-700">Inspect on External Markets:</span>
+                <span className="font-semibold text-slate-700">Official Exchange &amp; Chart Links:</span>
                 <div className="flex flex-wrap items-center gap-2">
                   <a
                     href={`https://dps.psx.com.pk/company/${encodeURIComponent(selectedStock.symbol)}`}
@@ -805,7 +805,7 @@ export function Kmi30ScreenerView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-emerald-50 hover:border-emerald-400"
                   >
-                    <span>DPS PSX</span>
+                    <span>DPS PSX Portal</span>
                     <ExternalLink className="w-3 h-3" aria-hidden="true" />
                   </a>
                   <a
@@ -814,25 +814,7 @@ export function Kmi30ScreenerView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-sky-50 hover:border-sky-400"
                   >
-                    <span>TradingView</span>
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                  </a>
-                  <a
-                    href={`https://investify.pk/stocks/${encodeURIComponent(selectedStock.symbol)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-emerald-50 hover:border-emerald-400"
-                  >
-                    <span>Investify</span>
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                  </a>
-                  <a
-                    href={`https://sarmaya.pk/stocks/${encodeURIComponent(selectedStock.symbol)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-300 rounded-md font-medium text-slate-800 hover:bg-emerald-50 hover:border-emerald-400"
-                  >
-                    <span>Sarmaya</span>
+                    <span>Interactive Market Chart</span>
                     <ExternalLink className="w-3 h-3" aria-hidden="true" />
                   </a>
                 </div>
@@ -842,7 +824,7 @@ export function Kmi30ScreenerView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="border border-slate-200 rounded-lg p-4 space-y-2.5">
                 <h4 className="text-sm font-semibold text-slate-900">
-                  DPS PSX & Sarmaya Ratios
+                  Financial &amp; Valuation Ratios
                 </h4>
                 <div className="space-y-1.5 text-xs">
                   <div className="flex justify-between">
@@ -902,7 +884,7 @@ export function Kmi30ScreenerView({
 
               <div className="border border-slate-200 rounded-lg p-4 space-y-2.5">
                 <h4 className="text-sm font-semibold text-slate-900">
-                  Meezan / KMI-30 Shariah Screening
+                  KMI-30 Shariah Screening
                 </h4>
                 <div className="space-y-1.5 text-xs">
                   <div className="flex justify-between">

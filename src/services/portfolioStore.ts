@@ -28,6 +28,8 @@ import type {
   DividendRecord,
   FundAccount,
   LoanRecord,
+  PersonalAsset,
+  PersonalAssetCategory,
   PortfolioAccount,
   PriceAlert,
   PsxHolding,
@@ -68,6 +70,7 @@ export interface LocalPortfolioState {
   alerts: PriceAlert[];
   trades: TradeTransaction[];
   loans: LoanRecord[];
+  personalAssets: PersonalAsset[];
   wealthSettings: WealthSettings;
 }
 
@@ -79,6 +82,7 @@ export interface CloudPortfolioSnapshot {
   alerts: PriceAlert[];
   trades: TradeTransaction[];
   loans: LoanRecord[];
+  personalAssets: PersonalAsset[];
   wealthSettings: WealthSettings;
 }
 
@@ -153,6 +157,7 @@ export function loadLocalPortfolio(): LocalPortfolioState {
           alerts: Array.isArray(parsed.alerts) ? parsed.alerts : DEMO_ALERTS,
           trades: Array.isArray(parsed.trades) ? parsed.trades : [],
           loans: Array.isArray(parsed.loans) ? parsed.loans : [],
+          personalAssets: Array.isArray(parsed.personalAssets) ? parsed.personalAssets : [],
           wealthSettings: parsed.wealthSettings
             ? { ...DEFAULT_WEALTH_SETTINGS, ...parsed.wealthSettings }
             : { ...DEFAULT_WEALTH_SETTINGS },
@@ -175,6 +180,7 @@ export function loadLocalPortfolio(): LocalPortfolioState {
     alerts: DEMO_ALERTS,
     trades: [],
     loans: [],
+    personalAssets: [],
     wealthSettings: { ...DEFAULT_WEALTH_SETTINGS },
   };
 }
@@ -311,6 +317,7 @@ export function subscribeCloudPortfolio(
     alerts: [],
     trades: [],
     loans: [],
+    personalAssets: [],
     wealthSettings: { ...DEFAULT_WEALTH_SETTINGS, ownerId: uid },
   };
   const loaded = {
@@ -321,6 +328,7 @@ export function subscribeCloudPortfolio(
     alerts: false,
     trades: false,
     loans: false,
+    personalAssets: false,
     wealthSettings: false,
   };
 
@@ -333,6 +341,7 @@ export function subscribeCloudPortfolio(
       loaded.alerts &&
       loaded.trades &&
       loaded.loans &&
+      loaded.personalAssets &&
       loaded.wealthSettings
     ) {
       onUpdate({
@@ -356,6 +365,7 @@ export function subscribeCloudPortfolio(
         alerts: [...state.alerts],
         trades: [...state.trades],
         loans: [...state.loans],
+        personalAssets: [...state.personalAssets],
         wealthSettings: { ...state.wealthSettings },
       });
     }
@@ -434,6 +444,15 @@ export function subscribeCloudPortfolio(
       (err) => reportError(`users/${uid}/loans`, err),
     ),
     onSnapshot(
+      query(collection(db, `users/${uid}/assets`), where('ownerId', '==', uid), limit(200)),
+      (snap) => {
+        state.personalAssets = snap.docs.map((d) => ({ ...(d.data() as PersonalAsset), id: d.id }));
+        loaded.personalAssets = true;
+        emitIfReady();
+      },
+      (err) => reportError(`users/${uid}/assets`, err),
+    ),
+    onSnapshot(
       query(collection(db, `users/${uid}/wealthSettings`), where('ownerId', '==', uid), limit(10)),
       (snap) => {
         const docSnap = snap.docs[0];
@@ -505,6 +524,7 @@ export async function syncLocalPortfolioToCloud(
     for (const f of localState.funds) {
       const id = sanitizeId(f.id);
       const cleanPurchaseDate = (f.purchaseDate || '').trim().slice(0, 24);
+      const cleanMufapCode = (f.mufapFundCode || '').trim().slice(0, 48);
       writes.push({
         ref: doc(db, `users/${uid}/funds`, id),
         data: {
@@ -520,6 +540,8 @@ export async function syncLocalPortfolioToCloud(
           investedAmount: Math.max(0, Number(f.investedAmount)),
           currentValue: Math.max(0, Number(f.currentValue)),
           ...(cleanPurchaseDate.length >= 4 ? { purchaseDate: cleanPurchaseDate } : {}),
+          ...(cleanMufapCode.length >= 1 ? { mufapFundCode: cleanMufapCode } : {}),
+          ...(typeof f.manualNavLocked === 'boolean' ? { manualNavLocked: f.manualNavLocked } : {}),
           lastUpdatedSource: f.lastUpdatedSource,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -613,6 +635,31 @@ export async function syncLocalPortfolioToCloud(
       });
     }
 
+    for (const asset of localState.personalAssets ?? []) {
+      const id = sanitizeId(asset.id);
+      const cleanDate = (asset.purchaseDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 24);
+      writes.push({
+        ref: doc(db, `users/${uid}/assets`, id),
+        data: {
+          id,
+          ownerId: uid,
+          category: normalizeAssetCategory(asset.category),
+          name: asset.name.trim().slice(0, 140) || 'Personal Asset',
+          quantity: Math.max(0, Number(asset.quantity) || 0),
+          unitLabel: asset.unitLabel.trim().slice(0, 32) || 'Unit',
+          unitPricePkr: Math.max(0, Number(asset.unitPricePkr) || 0),
+          currentValue: Math.max(0, Number(asset.currentValue) || 0),
+          investedAmount: Math.max(0, Number(asset.investedAmount) || 0),
+          institutionOrLocation: (asset.institutionOrLocation || '').trim().slice(0, 120),
+          purchaseDate: cleanDate.length >= 4 ? cleanDate : new Date().toISOString().slice(0, 10),
+          autoSyncMarket: Boolean(asset.autoSyncMarket),
+          note: (asset.note || '').trim().slice(0, 240),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+
     if (localState.wealthSettings) {
       const ws = localState.wealthSettings;
       const wsId = sanitizeId(ws.id || 'default');
@@ -652,7 +699,7 @@ export async function syncLocalPortfolioToCloud(
 
 export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSnapshot> {
   try {
-    const [portfoliosSnap, holdingsSnap, fundsSnap, divSnap, alertSnap, tradesSnap, loansSnap, wsSnap] =
+    const [portfoliosSnap, holdingsSnap, fundsSnap, divSnap, alertSnap, tradesSnap, loansSnap, assetsSnap, wsSnap] =
       await Promise.all([
         getDocs(
           query(collection(db, `users/${uid}/portfolios`), where('ownerId', '==', uid), limit(50)),
@@ -674,6 +721,9 @@ export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSn
         ),
         getDocs(
           query(collection(db, `users/${uid}/loans`), where('ownerId', '==', uid), limit(200)),
+        ),
+        getDocs(
+          query(collection(db, `users/${uid}/assets`), where('ownerId', '==', uid), limit(200)),
         ),
         getDocs(
           query(collection(db, `users/${uid}/wealthSettings`), where('ownerId', '==', uid), limit(10)),
@@ -709,6 +759,7 @@ export async function fetchCloudPortfolio(uid: string): Promise<CloudPortfolioSn
       alerts: alertSnap.docs.map((d) => ({ ...(d.data() as PriceAlert), id: d.id })),
       trades: tradesSnap.docs.map((d) => ({ ...(d.data() as TradeTransaction), id: d.id })),
       loans: loansSnap.docs.map((d) => ({ ...(d.data() as LoanRecord), id: d.id })),
+      personalAssets: assetsSnap.docs.map((d) => ({ ...(d.data() as PersonalAsset), id: d.id })),
       wealthSettings,
     };
   } catch (error) {
@@ -947,6 +998,7 @@ export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boo
   const validSources = new Set(['MANUAL', 'SNAP_UPLOAD', 'MUFAP_SYNC']);
   const cleanSource = validSources.has(fund.lastUpdatedSource) ? fund.lastUpdatedSource : 'MANUAL';
   const cleanPurchaseDate = (fund.purchaseDate || '').trim().slice(0, 24);
+  const cleanMufapCode = (fund.mufapFundCode || '').trim().slice(0, 48);
 
   const createPayload = {
     id,
@@ -961,6 +1013,8 @@ export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boo
     investedAmount: cleanInvested,
     currentValue: cleanCurrentValue,
     ...(cleanPurchaseDate.length >= 4 ? { purchaseDate: cleanPurchaseDate } : {}),
+    ...(cleanMufapCode.length >= 1 ? { mufapFundCode: cleanMufapCode } : {}),
+    ...(typeof fund.manualNavLocked === 'boolean' ? { manualNavLocked: fund.manualNavLocked } : {}),
     lastUpdatedSource: cleanSource,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -981,6 +1035,8 @@ export async function upsertCloudFund(uid: string, fund: FundAccount, isNew: boo
           investedAmount: cleanInvested,
           currentValue: cleanCurrentValue,
           ...(cleanPurchaseDate.length >= 4 ? { purchaseDate: cleanPurchaseDate } : {}),
+          ...(cleanMufapCode.length >= 1 ? { mufapFundCode: cleanMufapCode } : {}),
+          ...(typeof fund.manualNavLocked === 'boolean' ? { manualNavLocked: fund.manualNavLocked } : {}),
           lastUpdatedSource: cleanSource,
           updatedAt: serverTimestamp(),
         });
@@ -1253,4 +1309,103 @@ export async function upsertCloudWealthSettings(uid: string, settings: WealthSet
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+const VALID_ASSET_CATEGORIES = new Set<PersonalAssetCategory>([
+  'GOLD_SILVER',
+  'BANK_CASH',
+  'NATIONAL_SAVINGS',
+  'PRIZE_BONDS',
+  'REAL_ESTATE',
+  'CRYPTO_FOREX',
+  'VEHICLES_BUSINESS',
+  'OTHER_ASSET',
+]);
+
+function normalizeAssetCategory(cat: unknown): PersonalAssetCategory {
+  if (typeof cat === 'string' && VALID_ASSET_CATEGORIES.has(cat as PersonalAssetCategory)) {
+    return cat as PersonalAssetCategory;
+  }
+  return 'OTHER_ASSET';
+}
+
+export async function upsertCloudAsset(
+  uid: string,
+  asset: PersonalAsset,
+  isNew: boolean,
+): Promise<void> {
+  const id = isNew ? sanitizeId(asset.id) : asset.id.trim();
+  const path = `users/${uid}/assets/${id}`;
+  const ref = doc(db, `users/${uid}/assets`, id);
+  const cleanCat = normalizeAssetCategory(asset.category);
+  const cleanName = asset.name.trim().slice(0, 140) || 'Personal Asset';
+  const cleanQty = Math.max(0, Number(asset.quantity) || 0);
+  const cleanUnitLabel = asset.unitLabel.trim().slice(0, 32) || 'Unit';
+  const cleanUnitPrice = Math.max(0, Number(asset.unitPricePkr) || 0);
+  const cleanValue = Math.max(0, Number(asset.currentValue) || 0);
+  const cleanInvested = Math.max(0, Number(asset.investedAmount) || 0);
+  const cleanLoc = (asset.institutionOrLocation || '').trim().slice(0, 120);
+  const cleanDate = (asset.purchaseDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 24);
+  const cleanNote = (asset.note || '').trim().slice(0, 240);
+
+  const createPayload = {
+    id,
+    ownerId: uid,
+    category: cleanCat,
+    name: cleanName,
+    quantity: cleanQty,
+    unitLabel: cleanUnitLabel,
+    unitPricePkr: cleanUnitPrice,
+    currentValue: cleanValue,
+    investedAmount: cleanInvested,
+    institutionOrLocation: cleanLoc,
+    purchaseDate: cleanDate.length >= 4 ? cleanDate : new Date().toISOString().slice(0, 10),
+    autoSyncMarket: Boolean(asset.autoSyncMarket),
+    note: cleanNote,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (isNew) {
+      await setDoc(ref, createPayload);
+    } else {
+      try {
+        await updateDoc(ref, {
+          category: cleanCat,
+          name: cleanName,
+          quantity: cleanQty,
+          unitLabel: cleanUnitLabel,
+          unitPricePkr: cleanUnitPrice,
+          currentValue: cleanValue,
+          investedAmount: cleanInvested,
+          institutionOrLocation: cleanLoc,
+          purchaseDate: createPayload.purchaseDate,
+          autoSyncMarket: Boolean(asset.autoSyncMarket),
+          note: cleanNote,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code === 'not-found') {
+          await setDoc(ref, createPayload);
+        } else {
+          throw err;
+        }
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudAsset(uid: string, assetId: string): Promise<void> {
+  const id = sanitizeId(assetId);
+  const path = `users/${uid}/assets/${id}`;
+  try {
+    await deleteDoc(doc(db, `users/${uid}/assets`, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

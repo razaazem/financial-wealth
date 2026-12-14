@@ -62,6 +62,7 @@ export function PerformanceComparisonChart({
     'KMI30',
     'KSE100',
     'KMIALLSHR',
+    'MZNPETF',
   ]);
 
   const effectiveIndices = indices && indices.length > 0 ? indices : DEFAULT_PSX_INDICES;
@@ -834,7 +835,7 @@ export function SectorSunburstChart({
   if (sectors.length === 0 || totalValue <= 0) {
     return (
       <div className="py-12 text-center text-xs text-slate-500">
-        Add PSX holdings to inspect the Sarmaya-style sector &amp; stock sunburst map.
+        Add PSX holdings to inspect the sector &amp; stock sunburst map.
       </div>
     );
   }
@@ -922,7 +923,7 @@ export function SectorSunburstChart({
             viewBox="0 0 320 320"
             data-testid="sector-sunburst-chart"
             role="img"
-            aria-label="Sarmaya-style two-ring sector and stock performance sunburst chart"
+            aria-label="Two-ring sector and stock performance sunburst chart"
             className="w-full h-full select-none"
             onMouseLeave={() => setHovered(null)}
           >

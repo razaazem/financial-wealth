@@ -36,6 +36,28 @@ export interface ParsedMufapNavEntry {
   sourceLabel: string;
 }
 
+export interface ParsedMufapDirectoryEntry {
+  fundName: string;
+  symbolCode: string;
+  amcName?: string;
+  category: string;
+  isShariah: boolean;
+  riskProfileLabel?: string;
+  nav: number;
+  validityDate: string;
+  ytdReturnPct: number;
+  oneYearReturnPct: number | null;
+  expenseRatioPct: number | null;
+  aumBln: number | null;
+}
+
+export interface ParsedBehtariDirectoryPage {
+  page: number;
+  totalPages: number;
+  totalItems: number;
+  entries: ParsedMufapDirectoryEntry[];
+}
+
 const MONTHS: Record<string, string> = {
   jan: '01',
   feb: '02',
@@ -409,3 +431,275 @@ export function parseIslamicFundsNavHtml(html: string): ParsedMufapNavEntry[] {
 
   return entries;
 }
+
+export function inferMufapCategoryFromFundName(fundName: string, isShariah: boolean): string {
+  const lower = fundName.toLowerCase();
+  const isVps =
+    lower.includes('pension') ||
+    lower.includes('retirement') ||
+    lower.includes('vps') ||
+    lower.includes('tahaffuz');
+
+  if (isVps) {
+    if (lower.includes('money market') || lower.includes('cash')) {
+      return isShariah ? 'VPS-Shariah Compliant Money Market' : 'VPS-Money Market';
+    }
+    if (lower.includes('equity') || lower.includes('stock')) {
+      return isShariah ? 'VPS-Shariah Compliant Equity' : 'VPS-Equity';
+    }
+    if (lower.includes('gold') || lower.includes('commodit')) {
+      return isShariah ? 'VPS-Shariah Compliant Commodities / Gold' : 'VPS-Commodities / Gold';
+    }
+    return isShariah ? 'VPS-Shariah Compliant Debt' : 'VPS-Debt';
+  }
+
+  if (lower.includes('exchange traded') || /\betf\b/.test(lower)) {
+    return isShariah ? 'Shariah Compliant Exchange Traded Fund' : 'Exchange Traded Fund';
+  }
+  if (lower.includes('money market') || lower.includes('cash')) {
+    return isShariah ? 'Shariah Compliant Money Market' : 'Money Market';
+  }
+  if (lower.includes('stock') || lower.includes('equity') || lower.includes('energy fund')) {
+    return isShariah ? 'Shariah Compliant Equity' : 'Equity';
+  }
+  if (lower.includes('asset allocation')) {
+    return isShariah ? 'Shariah Compliant Asset Allocation' : 'Asset Allocation';
+  }
+  if (lower.includes('balanced')) {
+    return isShariah ? 'Shariah Compliant Balanced Fund' : 'Balanced';
+  }
+  if (lower.includes('fund of funds') || lower.includes('fof')) {
+    return isShariah ? 'Shariah Compliant Fund of Funds' : 'Fund of Funds';
+  }
+  if (lower.includes('income') || lower.includes('daily dividend') || lower.includes('sovereign')) {
+    return isShariah ? 'Shariah Compliant Income' : 'Income';
+  }
+  return isShariah ? 'Shariah Compliant Fund' : 'Mutual Fund';
+}
+
+interface RawBehtariFundRow {
+  name?: unknown;
+  apiName?: unknown;
+  sy?: unknown;
+  nav?: unknown;
+  nav_dt?: unknown;
+  isShariah?: unknown;
+  type?: unknown;
+  riskProfile?: unknown;
+  rp?: unknown;
+  category?: unknown;
+  amc_id?: unknown;
+  aum?: unknown;
+  fundSize?: unknown;
+  ter?: unknown;
+  ret?: Record<string, unknown>;
+}
+
+export function parseBehtariMutualFundsListingHtml(
+  html: string,
+): ParsedBehtariDirectoryPage | null {
+  const nextDataMatch = html.match(
+    /<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i,
+  );
+  if (!nextDataMatch?.[1]) return null;
+
+  let parsedJson: {
+    props?: {
+      pageProps?: {
+        view?: {
+          page?: unknown;
+          totalPages?: unknown;
+          totalItems?: unknown;
+          categories?: Array<{ id?: unknown; name?: unknown }>;
+          amcs?: Array<{ id?: unknown; name?: unknown }>;
+          funds?: RawBehtariFundRow[];
+        };
+      };
+    };
+  };
+  try {
+    parsedJson = JSON.parse(nextDataMatch[1]);
+  } catch {
+    return null;
+  }
+
+  const view = parsedJson?.props?.pageProps?.view;
+  if (!view || !Array.isArray(view.funds)) return null;
+
+  const categoryById = new Map<string, string>();
+  if (Array.isArray(view.categories)) {
+    for (const c of view.categories) {
+      const id = String(c?.id ?? '').trim();
+      const name = String(c?.name ?? '').trim();
+      if (id && name) categoryById.set(id, name);
+    }
+  }
+
+  const amcById = new Map<string, string>();
+  if (Array.isArray(view.amcs)) {
+    for (const a of view.amcs) {
+      const id = String(a?.id ?? '').trim();
+      const name = String(a?.name ?? '').trim();
+      if (id && name) amcById.set(id, name);
+    }
+  }
+
+  const entries: ParsedMufapDirectoryEntry[] = [];
+  for (const row of view.funds) {
+    const fundName = String(row?.name || row?.apiName || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const navNum = Number(row?.nav);
+    if (!fundName || !Number.isFinite(navNum) || navNum <= 0) continue;
+
+    const typeStr = String(row?.type ?? '').toLowerCase();
+    const isShariah =
+      typeof row?.isShariah === 'boolean'
+        ? row.isShariah
+        : typeStr.includes('shariah') || typeStr.includes('islamic');
+
+    const rawCatId = String(row?.category ?? '').trim();
+    const rawCatName = categoryById.get(rawCatId);
+    const category = rawCatName || inferMufapCategoryFromFundName(fundName, isShariah);
+
+    const symbolCode = String(row?.sy ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+
+    const validityDate = normalizeMufapDateToIso(String(row?.nav_dt ?? ''));
+
+    const retObj = row?.ret && typeof row.ret === 'object' ? row.ret : {};
+    const rawOneYr = Number(retObj['365d']);
+    const rawYtd = Number(retObj.ytd);
+    const oneYearReturnPct =
+      Number.isFinite(rawOneYr) ? Number((rawOneYr * 100).toFixed(2)) : null;
+    const ytdReturnPct =
+      Number.isFinite(rawYtd)
+        ? Number((rawYtd * 100).toFixed(2))
+        : oneYearReturnPct ?? 0;
+
+    const rawTer = Number(row?.ter);
+    const expenseRatioPct =
+      Number.isFinite(rawTer) && rawTer >= 0 && rawTer <= 0.25
+        ? Number((rawTer * 100).toFixed(2))
+        : null;
+
+    const rawAum = Number(row?.aum ?? row?.fundSize);
+    const aumBln =
+      Number.isFinite(rawAum) && rawAum > 0
+        ? Number((rawAum / 1_000_000_000).toFixed(2))
+        : null;
+
+    const amcName = amcById.get(String(row?.amc_id ?? '').trim());
+    const riskProfileLabel =
+      String(row?.riskProfile || row?.rp || '').trim() || undefined;
+
+    entries.push({
+      fundName,
+      symbolCode,
+      amcName,
+      category,
+      isShariah,
+      riskProfileLabel,
+      nav: Number(navNum.toFixed(4)),
+      validityDate,
+      ytdReturnPct,
+      oneYearReturnPct,
+      expenseRatioPct,
+      aumBln,
+    });
+  }
+
+  return {
+    page: Number(view.page) || 1,
+    totalPages: Math.max(1, Number(view.totalPages) || 1),
+    totalItems: Math.max(entries.length, Number(view.totalItems) || entries.length),
+    entries,
+  };
+}
+
+export interface ParsedPsxAnnouncement {
+  symbol: string;
+  title: string;
+  category:
+    | 'AGM'
+    | 'EOGM'
+    | 'BOOK_CLOSURE'
+    | 'PAYOUT'
+    | 'BOARD_MEETING'
+    | 'FINANCIAL_RESULTS'
+    | 'NOTICE';
+  date: string;
+  url: string;
+}
+
+function classifyPsxAnnouncementTitle(
+  rawTitle: string,
+): ParsedPsxAnnouncement['category'] {
+  const lower = rawTitle.toLowerCase();
+  if (/\bagm\b|annual general meeting/.test(lower)) return 'AGM';
+  if (/\beogm\b|extraordinary general meeting/.test(lower)) return 'EOGM';
+  if (/book closure|share transfer books/.test(lower)) return 'BOOK_CLOSURE';
+  if (/cash dividend|bonus|right|payout|entitlement/.test(lower)) return 'PAYOUT';
+  if (/financial results|quarterly|annual accounts|profit/.test(lower)) return 'FINANCIAL_RESULTS';
+  if (/board meeting|board of directors/.test(lower)) return 'BOARD_MEETING';
+  return 'NOTICE';
+}
+
+export function parseDpsPsxAnnouncementsHtml(html: string): ParsedPsxAnnouncement[] {
+  const $ = cheerio.load(html);
+  const items: ParsedPsxAnnouncement[] = [];
+  const seen = new Set<string>();
+
+  $('table tbody tr').each((_, row) => {
+    const cells = $(row).find('td');
+    if (cells.length < 3) return;
+
+    let dateText = '';
+    let symbol = '';
+    let title = '';
+    let linkHref = '';
+
+    const c0 = $(cells[0]).text().replace(/\s+/g, ' ').trim();
+    const c1 = $(cells[1]).text().replace(/\s+/g, ' ').trim();
+    const c2 = $(cells[2]).text().replace(/\s+/g, ' ').trim();
+    const c3 = cells.length >= 4 ? $(cells[3]).text().replace(/\s+/g, ' ').trim() : '';
+
+    if (/\d{4}[-/]\d{2}[-/]\d{2}|[A-Za-z]{3}\s+\d{1,2},?\s+\d{4}/.test(c0)) {
+      dateText = normalizeMufapDateToIso(c0);
+      symbol = c1.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      title = c3 && c3.length > c2.length ? c3 : c2;
+    } else {
+      symbol = c0.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+      title = c2 && c2.length > c1.length ? c2 : c1;
+      dateText = normalizeMufapDateToIso(c3 || c2);
+    }
+
+    const anchorHref = $(row).find('a[href]').first().attr('href')?.trim() || '';
+    if (anchorHref) {
+      linkHref = anchorHref.startsWith('http')
+        ? anchorHref
+        : `https://dps.psx.com.pk${anchorHref.startsWith('/') ? '' : '/'}${anchorHref}`;
+    } else if (symbol) {
+      linkHref = `https://dps.psx.com.pk/company/${encodeURIComponent(symbol)}`;
+    }
+
+    if (!symbol || symbol.length > 12 || !title) return;
+    const key = `${symbol}:${dateText}:${title.slice(0, 60).toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    items.push({
+      symbol,
+      title: title.slice(0, 180),
+      category: classifyPsxAnnouncementTitle(title),
+      date: dateText,
+      url: linkHref,
+    });
+  });
+
+  return items;
+}
+
+

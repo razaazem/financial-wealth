@@ -25,4 +25,8 @@ test('rules enforce default deny and strict owner isolation', () => {
   assert.match(rules, /freeCash is number && data\.freeCash >= 0/);
   assert.match(rules, /'portfolioId', 'name', 'shares', 'avgCost'/);
   assert.match(rules, /incoming\(\)\.updatedAt == request\.time/);
+  assert.match(rules, /isValidPersonalAsset\(incoming\(\), userId, assetId\)/);
+  assert.match(rules, /match \/assets\/\{assetId\}/);
+  assert.match(rules, /'GOLD_SILVER', 'BANK_CASH', 'NATIONAL_SAVINGS'/);
+  assert.match(rules, /'mufapFundCode', 'manualNavLocked'/);
 });

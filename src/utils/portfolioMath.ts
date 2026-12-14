@@ -23,6 +23,7 @@ import type {
   LookThroughStockExposure,
   MonthlyDividendPoint,
   MufapFundNav,
+  PersonalAsset,
   PortfolioAccount,
   PortfolioSeriesPoint,
   PortfolioShariahAnalysis,
@@ -1030,6 +1031,27 @@ export function isShariahCompliantStock(stock: Kmi30Stock): boolean {
   );
 }
 
+export function getShariahTop40Stocks(universe: Kmi30Stock[]): Kmi30Stock[] {
+  return universe
+    .filter(isShariahCompliantStock)
+    .sort((a, b) => {
+      const aMcap = a.ratios.marketCapBln || 0;
+      const bMcap = b.ratios.marketCapBln || 0;
+      if (bMcap !== aMcap) return bMcap - aMcap;
+      const aKmi = a.indexMembership === 'KMI_30' ? 1 : 0;
+      const bKmi = b.indexMembership === 'KMI_30' ? 1 : 0;
+      if (bKmi !== aKmi) return bKmi - aKmi;
+      return (b.psxIndexWeightPct || 0) - (a.psxIndexWeightPct || 0);
+    })
+    .slice(0, 40);
+}
+
+export function isShariahTop40Symbol(symbol: string, universe: Kmi30Stock[]): boolean {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean) return false;
+  return getShariahTop40Stocks(universe).some((s) => s.symbol === clean);
+}
+
 export function suggestDiversificationAdditions(
   holdings: PsxHolding[],
   universe: Kmi30Stock[],
@@ -1151,11 +1173,12 @@ export function generatePortfolioPerformanceSeries(
   };
   const periodScale = periodFactorMap[timeframe];
 
-  const codes: PsxIndexCode[] = ['KMI30', 'KSE100', 'KMIALLSHR', 'ALLSHR', 'PSXDIV20'];
+  const codes: PsxIndexCode[] = ['KMI30', 'KSE100', 'KMIALLSHR', 'MZNPETF', 'ALLSHR', 'PSXDIV20'];
   const defaultAnnualReturn: Record<PsxIndexCode, number> = {
     KMI30: 34.2,
     KSE100: 37.8,
     KMIALLSHR: 31.4,
+    MZNPETF: 35.6,
     ALLSHR: 29.6,
     PSXDIV20: 39.5,
   };
@@ -1163,6 +1186,7 @@ export function generatePortfolioPerformanceSeries(
     KMI30: 0.7,
     KSE100: 1.4,
     KMIALLSHR: 2.1,
+    MZNPETF: 1.05,
     ALLSHR: 2.8,
     PSXDIV20: 0.2,
   };
@@ -1261,17 +1285,76 @@ export function computeMonthlyDividendSeries(dividends: DividendRecord[]): Month
     });
 }
 
+export function isTakafulOrFlexiPlanName(fundName: string): boolean {
+  const lower = fundName.toLowerCase();
+  const looksLikeMutualUnitTrust =
+    /\b(income fund|cash fund|stock fund|money market fund|pension fund|mutual fund|etf)\b/i.test(
+      lower,
+    );
+  if (looksLikeMutualUnitTrust) return false;
+  // Explicit unit-linked insurance / flexi bachat plans use actuarial NAVs unless linked manually to MUFAP
+  if (
+    /\b(flexi|bachat|silver|gold|platinum|endowment|unit[- ]?linked|insurance)\b/i.test(lower)
+  ) {
+    return true;
+  }
+  // Generic Takaful brand names (e.g. "Pak-Qatar Family Takaful") sync to MUFAP unit trusts automatically
+  if (/\bpak[- ]?qatar\b/i.test(lower)) {
+    return false;
+  }
+  return /\btakaful\b/i.test(lower);
+}
+
 export function matchMufapReferenceForAccount(
   fund: FundAccount,
   mufapNavs: MufapFundNav[],
 ): MufapFundNav | undefined {
+  if (fund.manualNavLocked) {
+    return undefined;
+  }
+
+  if (fund.mufapFundCode) {
+    const codeTarget = fund.mufapFundCode.trim().toLowerCase();
+    const byExplicitCode = mufapNavs.find((m) => m.fundCode.toLowerCase() === codeTarget);
+    if (byExplicitCode) return byExplicitCode;
+  }
+
+  if (isTakafulOrFlexiPlanName(fund.fundName)) {
+    return undefined;
+  }
+
   const lower = fund.fundName.toLowerCase();
   const exact = mufapNavs.find((m) => m.fundName.toLowerCase() === lower);
   if (exact) return exact;
 
   if (fund.provider === 'PQFT') {
-    if (lower.includes('cash')) return mufapNavs.find((m) => m.fundCode === 'PQICF');
-    return mufapNavs.find((m) => m.fundCode === 'PQIIF');
+    if (lower.includes('pension') && lower.includes('equity')) {
+      return mufapNavs.find((m) => m.fundCode === 'PQIPF_EQ');
+    }
+    if (lower.includes('pension')) {
+      return mufapNavs.find((m) => m.fundCode === 'PQIPF_MM');
+    }
+    if (lower.includes('daily dividend')) {
+      return mufapNavs.find((m) => m.fundCode === 'PQDDP');
+    }
+    if (lower.includes('stock') || lower.includes('equity')) {
+      return mufapNavs.find((m) => m.fundCode === 'PKISF');
+    }
+    if (lower.includes('cash')) {
+      return mufapNavs.find((m) => m.fundCode === 'PQICF');
+    }
+    if (
+      lower.includes('income') ||
+      lower.includes('pqiif') ||
+      lower.includes('pak-qatar') ||
+      lower.includes('pqft') ||
+      lower.includes('family takaful')
+    ) {
+      return (
+        mufapNavs.find((m) => m.fundCode === 'PQIIF') ??
+        mufapNavs.find((m) => m.fundCode === 'PQICF')
+      );
+    }
   }
   if (fund.provider === 'MAHAANA') {
     if (lower.includes('equity') || fund.riskProfile === 'EQUITY_SHARIAH') {
@@ -1283,11 +1366,20 @@ export function matchMufapReferenceForAccount(
     if (lower.includes('save') || lower.includes('micf')) {
       return mufapNavs.find((m) => m.fundCode === 'MICF');
     }
-    return mufapNavs.find((m) => m.fundCode === 'MAHAANA_VPS_MM');
+    if (lower.includes('retirement') || lower.includes('pension') || lower.includes('vps') || lower.includes('money market')) {
+      return mufapNavs.find((m) => m.fundCode === 'MAHAANA_VPS_MM');
+    }
   }
 
-  // Match pension sub-funds & general MUFAP funds by fundCode or normalized keywords
-  const codeMatch = mufapNavs.find((m) => lower.includes(m.fundCode.toLowerCase()));
+  // Match exact fundCode or word-boundary token (when code length >= 3)
+  const codeMatch = mufapNavs.find((m) => {
+    const codeLower = m.fundCode.toLowerCase();
+    if (!codeLower) return false;
+    if (lower === codeLower) return true;
+    if (codeLower.length < 3) return false;
+    const escaped = codeLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b${escaped}\\b`, 'i').test(lower);
+  });
   if (codeMatch) return codeMatch;
 
   if (lower.includes('tahaffuz') || (lower.includes('meezan') && lower.includes('pension'))) {
@@ -1330,8 +1422,16 @@ export function revalueFundsWithMufapNavs(
 
   const updatedFunds: FundAccount[] = [];
   const nextFunds = funds.map((f) => {
+    if (f.manualNavLocked) return f;
+    if (!f.mufapFundCode && isTakafulOrFlexiPlanName(f.fundName)) return f;
     const matched = matchMufapReferenceForAccount(f, mufapNavs);
     if (!matched || matched.nav <= 0 || f.units <= 0) return f;
+
+    // Protect manual custom unit scales from wildly mismatched automatic revaluation unless explicitly linked
+    if (f.lastUpdatedSource === 'MANUAL' && !f.mufapFundCode && f.nav > 0) {
+      const ratio = Math.max(matched.nav / f.nav, f.nav / matched.nav);
+      if (ratio > 2.5) return f;
+    }
 
     const nextNav = Number(matched.nav.toFixed(4));
     const nextValue = Number((f.units * nextNav).toFixed(2));
@@ -1348,6 +1448,7 @@ export function revalueFundsWithMufapNavs(
       ...f,
       nav: nextNav,
       currentValue: nextValue,
+      mufapFundCode: f.mufapFundCode || matched.fundCode,
       lastUpdatedSource: 'MUFAP_SYNC',
     };
     updatedFunds.push(updated);
@@ -1883,7 +1984,7 @@ export function computeCapitalDeploymentPlan(params: {
       // Allocate up to 25% of new deposit toward liquid emergency shortfall
       const maxEmergencyShare = Math.round(safeNewMoney * 0.25);
       emergencyFundAddPkr = Math.min(emergencyShortfallPkr, maxEmergencyShare);
-      emergencyReason = `Emergency fund is ${formatPkr(emergencyShortfallPkr)} below your ${safeEmergencyPct}% liquidity target — direct ${formatPkr(emergencyFundAddPkr)} to PQFT Low-Risk Shariah.`;
+      emergencyReason = `Emergency fund is ${formatPkr(emergencyShortfallPkr)} below your ${safeEmergencyPct}% liquidity target — direct ${formatPkr(emergencyFundAddPkr)} to Low-Risk Shariah Emergency Funds.`;
     } else {
       emergencyReason = `Emergency fund (${formatPkr(currentLiquidEmergencyPkr)}) already meets your ${safeEmergencyPct}% target (${formatPkr(recommendedEmergencyTargetPkr)}).`;
     }
@@ -2186,6 +2287,34 @@ export function computeDashboardSunburstData(
     .sort((a, b) => b.value - a.value);
 }
 
+export function resolvePersonalAssetValue(
+  asset: PersonalAsset,
+  goldTola24kPkr?: number,
+  silverTolaPkr?: number,
+): number {
+  if (asset.autoSyncMarket && asset.category === 'GOLD_SILVER' && asset.quantity > 0) {
+    const unitLower = (asset.unitLabel || '').toLowerCase();
+    const isSilver = asset.name.toLowerCase().includes('silver');
+    const tolaRate = isSilver ? silverTolaPkr : goldTola24kPkr;
+    if (tolaRate && tolaRate > 0) {
+      const purityScale = asset.name.includes('22K')
+        ? 22 / 24
+        : asset.name.includes('21K')
+          ? 21 / 24
+          : asset.name.includes('18K')
+            ? 18 / 24
+            : 1;
+      if (unitLower.includes('gram') || unitLower === 'g') {
+        return Number((asset.quantity * ((tolaRate / 11.6638) * purityScale)).toFixed(2));
+      }
+      return Number((asset.quantity * (tolaRate * purityScale)).toFixed(2));
+    }
+  }
+  const directVal = Number(asset.currentValue);
+  if (Number.isFinite(directVal) && directVal > 0) return Number(directVal.toFixed(2));
+  return Number(Math.max(0, (Number(asset.quantity) || 0) * (Number(asset.unitPricePkr) || 0)).toFixed(2));
+}
+
 export function computeFullNetWorthSummary(params: {
   allHoldings: PsxHolding[];
   allFunds: FundAccount[];
@@ -2193,8 +2322,21 @@ export function computeFullNetWorthSummary(params: {
   universeMap: Record<string, Kmi30Stock>;
   loans: LoanRecord[];
   wealthSettings: WealthSettings;
+  personalAssets?: PersonalAsset[];
+  goldTola24kPkr?: number;
+  silverTolaPkr?: number;
 }): FullNetWorthSummary {
-  const { allHoldings, allFunds, allPortfolios, universeMap, loans, wealthSettings } = params;
+  const {
+    allHoldings,
+    allFunds,
+    allPortfolios,
+    universeMap,
+    loans,
+    wealthSettings,
+    personalAssets = [],
+    goldTola24kPkr,
+    silverTolaPkr,
+  } = params;
 
   const psxTotalAllPortfolios = allHoldings.reduce(
     (s, h) => s + h.shares * (universeMap[h.symbol]?.price ?? h.currentPrice),
@@ -2218,6 +2360,26 @@ export function computeFullNetWorthSummary(params: {
     0,
   );
 
+  let goldSilverTotal = 0;
+  let bankCashTotal = 0;
+  let nationalSavingsPrizeBondsTotal = 0;
+  let realEstateOtherTotal = 0;
+
+  for (const asset of personalAssets) {
+    const val = resolvePersonalAssetValue(asset, goldTola24kPkr, silverTolaPkr);
+    if (asset.category === 'GOLD_SILVER') {
+      goldSilverTotal += val;
+    } else if (asset.category === 'BANK_CASH') {
+      bankCashTotal += val;
+    } else if (asset.category === 'NATIONAL_SAVINGS' || asset.category === 'PRIZE_BONDS') {
+      nationalSavingsPrizeBondsTotal += val;
+    } else {
+      realEstateOtherTotal += val;
+    }
+  }
+  const personalAssetsTotal =
+    goldSilverTotal + bankCashTotal + nationalSavingsPrizeBondsTotal + realEstateOtherTotal;
+
   const manualEmergencyCash = Math.max(0, Number(wealthSettings.emergencyFundManual) || 0);
   const manualRetirementTotal = Math.max(0, Number(wealthSettings.retirementFundManual) || 0);
 
@@ -2229,7 +2391,7 @@ export function computeFullNetWorthSummary(params: {
     .filter((l) => l.direction === 'BORROWED' && l.status === 'ACTIVE')
     .reduce((s, l) => s + Math.max(0, Number(l.remainingAmount) || 0), 0);
 
-  const totalEmergencyReserve = liquidEmergencyFunds + manualEmergencyCash;
+  const totalEmergencyReserve = liquidEmergencyFunds + manualEmergencyCash + bankCashTotal;
   const totalRetirementWealth = retirementVpsTotal + manualRetirementTotal;
   const grossAssets =
     psxTotalAllPortfolios +
@@ -2238,6 +2400,7 @@ export function computeFullNetWorthSummary(params: {
     manualEmergencyCash +
     manualRetirementTotal +
     freeCashAllPortfolios +
+    personalAssetsTotal +
     loansGivenActive;
   const totalLiabilities = loansBorrowedActive;
   const netWorth = grossAssets - totalLiabilities;
@@ -2252,6 +2415,11 @@ export function computeFullNetWorthSummary(params: {
     manualEmergencyCash: Number(manualEmergencyCash.toFixed(2)),
     totalEmergencyReserve: Number(totalEmergencyReserve.toFixed(2)),
     freeCashAllPortfolios: Number(freeCashAllPortfolios.toFixed(2)),
+    goldSilverTotal: Number(goldSilverTotal.toFixed(2)),
+    bankCashTotal: Number(bankCashTotal.toFixed(2)),
+    nationalSavingsPrizeBondsTotal: Number(nationalSavingsPrizeBondsTotal.toFixed(2)),
+    realEstateOtherTotal: Number(realEstateOtherTotal.toFixed(2)),
+    personalAssetsTotal: Number(personalAssetsTotal.toFixed(2)),
     loansGivenActive: Number(loansGivenActive.toFixed(2)),
     loansBorrowedActive: Number(loansBorrowedActive.toFixed(2)),
     grossAssets: Number(grossAssets.toFixed(2)),
@@ -2484,6 +2652,118 @@ export function computeSalaryExpenseBudget(params: {
     status,
   };
 }
+
+export interface FundReturnMetrics {
+  profitLoss: number;
+  consolidatedReturnPct: number;
+  annualizedReturnPct: number;
+  daysHeld: number;
+}
+
+export function computeFundReturnMetrics(
+  investedAmount: number,
+  currentValue: number,
+  purchaseDate?: string,
+  referenceDateIso?: string,
+): FundReturnMetrics {
+  const refIso = (referenceDateIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const pIso = (purchaseDate || '2026-01-01').slice(0, 10);
+  const refMs = Date.parse(`${refIso}T00:00:00Z`);
+  const purMs = Date.parse(`${pIso}T00:00:00Z`);
+  const daysHeld =
+    Number.isFinite(refMs) && Number.isFinite(purMs) && refMs >= purMs
+      ? Math.max(1, Math.round((refMs - purMs) / 86_400_000))
+      : 1;
+
+  const profitLoss = Number((currentValue - investedAmount).toFixed(2));
+  if (investedAmount <= 0) {
+    return {
+      profitLoss,
+      consolidatedReturnPct: 0,
+      annualizedReturnPct: 0,
+      daysHeld,
+    };
+  }
+
+  const consolidatedReturnPct = Number(((profitLoss / investedAmount) * 100).toFixed(2));
+  if (Math.abs(profitLoss) < 0.01 || currentValue <= 0) {
+    return {
+      profitLoss,
+      consolidatedReturnPct,
+      annualizedReturnPct: currentValue <= 0 ? -100 : 0,
+      daysHeld,
+    };
+  }
+
+  const effectiveDays = Math.max(30, daysHeld);
+  const ratio = currentValue / investedAmount;
+  const rawAnnualized = (Math.pow(ratio, 365 / effectiveDays) - 1) * 100;
+  const annualizedReturnPct = Number(
+    Math.max(-99.99, Math.min(999.99, rawAnnualized)).toFixed(2),
+  );
+
+  return {
+    profitLoss,
+    consolidatedReturnPct,
+    annualizedReturnPct,
+    daysHeld,
+  };
+}
+
+export function computeAggregateFundsReturnMetrics(
+  funds: FundAccount[],
+  referenceDateIso?: string,
+): {
+  totalInvested: number;
+  totalCurrent: number;
+  profitLoss: number;
+  consolidatedReturnPct: number;
+  annualizedReturnPct: number;
+} {
+  if (funds.length === 0) {
+    return {
+      totalInvested: 0,
+      totalCurrent: 0,
+      profitLoss: 0,
+      consolidatedReturnPct: 0,
+      annualizedReturnPct: 0,
+    };
+  }
+
+  let totalInvested = 0;
+  let totalCurrent = 0;
+  let weightedAnnualSum = 0;
+  let weightBase = 0;
+
+  for (const f of funds) {
+    totalInvested += f.investedAmount;
+    totalCurrent += f.currentValue;
+    const m = computeFundReturnMetrics(
+      f.investedAmount,
+      f.currentValue,
+      f.purchaseDate,
+      referenceDateIso,
+    );
+    const w = Math.max(1, f.investedAmount > 0 ? f.investedAmount : f.currentValue);
+    weightedAnnualSum += m.annualizedReturnPct * w;
+    weightBase += w;
+  }
+
+  const profitLoss = Number((totalCurrent - totalInvested).toFixed(2));
+  const consolidatedReturnPct =
+    totalInvested > 0 ? Number(((profitLoss / totalInvested) * 100).toFixed(2)) : 0;
+  const annualizedReturnPct =
+    weightBase > 0 ? Number((weightedAnnualSum / weightBase).toFixed(2)) : 0;
+
+  return {
+    totalInvested: Number(totalInvested.toFixed(2)),
+    totalCurrent: Number(totalCurrent.toFixed(2)),
+    profitLoss,
+    consolidatedReturnPct,
+    annualizedReturnPct,
+  };
+}
+
 
 
 

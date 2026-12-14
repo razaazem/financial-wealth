@@ -17,6 +17,7 @@ import type {
   Kmi30Stock,
   LoanDirection,
   LoanRecord,
+  PersonalAsset,
   PortfolioAccount,
   PsxHolding,
   WealthSettings,
@@ -31,11 +32,19 @@ import {
 } from '../utils/portfolioMath';
 import { createRecordId } from '../services/portfolioStore';
 
+export type WealthViewMode = 'ALL' | 'NET_WORTH_LOANS' | 'CALCULATORS';
+export type CalculatorTab = 'FIRE' | 'RETIREMENT' | 'INVEST_SALARY' | 'EXPENSE_SALARY';
+
 interface WealthCalculatorsViewProps {
+  mode?: WealthViewMode;
+  initialCalcTab?: CalculatorTab;
   ownerId: string;
   allPortfolios: PortfolioAccount[];
   allHoldings: PsxHolding[];
   allFunds: FundAccount[];
+  personalAssets?: PersonalAsset[];
+  goldTola24kPkr?: number;
+  silverTolaPkr?: number;
   universeMap: Record<string, Kmi30Stock>;
   loans: LoanRecord[];
   wealthSettings: WealthSettings;
@@ -44,13 +53,16 @@ interface WealthCalculatorsViewProps {
   onSaveWealthSettings: (settings: WealthSettings) => Promise<void>;
 }
 
-type CalculatorTab = 'FIRE' | 'RETIREMENT' | 'INVEST_SALARY' | 'EXPENSE_SALARY';
-
 export function WealthCalculatorsView({
+  mode = 'ALL',
+  initialCalcTab = 'FIRE',
   ownerId,
   allPortfolios,
   allHoldings,
   allFunds,
+  personalAssets = [],
+  goldTola24kPkr,
+  silverTolaPkr,
   universeMap,
   loans,
   wealthSettings,
@@ -115,7 +127,10 @@ export function WealthCalculatorsView({
   const [repayAmountMap, setRepayAmountMap] = useState<Record<string, string>>({});
 
   // Calculator Tabs & Custom Sliders
-  const [calcTab, setCalcTab] = useState<CalculatorTab>('FIRE');
+  const [calcTab, setCalcTab] = useState<CalculatorTab>(initialCalcTab);
+  useEffect(() => {
+    setCalcTab(initialCalcTab);
+  }, [initialCalcTab]);
   const [essentialsPct, setEssentialsPct] = useState(50);
   const [emergencyPct, setEmergencyPct] = useState(10);
   const [psxEquitiesPct, setPsxEquitiesPct] = useState(20);
@@ -164,8 +179,21 @@ export function WealthCalculatorsView({
         universeMap,
         loans,
         wealthSettings: liveDraftSettings,
+        personalAssets,
+        goldTola24kPkr,
+        silverTolaPkr,
       }),
-    [allHoldings, allFunds, allPortfolios, universeMap, loans, liveDraftSettings],
+    [
+      allHoldings,
+      allFunds,
+      allPortfolios,
+      universeMap,
+      loans,
+      liveDraftSettings,
+      personalAssets,
+      goldTola24kPkr,
+      silverTolaPkr,
+    ],
   );
 
   const fireResult = useMemo(
@@ -320,13 +348,18 @@ export function WealthCalculatorsView({
   const netLoanPosition =
     netWorthSummary.loansGivenActive - netWorthSummary.loansBorrowedActive;
 
+  const showNetWorthAndLoans = mode === 'ALL' || mode === 'NET_WORTH_LOANS';
+  const showCalculators = mode === 'ALL' || mode === 'CALCULATORS';
+
   return (
     <div className="space-y-6">
-      {/* Full Consolidated Net Worth Header */}
-      <section
-        data-testid="full-net-worth-ledger"
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
-      >
+      {showNetWorthAndLoans && (
+        <>
+          {/* Full Consolidated Net Worth Header */}
+          <section
+            data-testid="full-net-worth-ledger"
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+          >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -370,7 +403,7 @@ export function WealthCalculatorsView({
             <div className="text-base font-bold text-slate-900 font-mono tabular-nums">
               {formatPkr(netWorthSummary.mutualFundsNonRetirement)}
             </div>
-            <div className="text-[11px] text-slate-500">PQFT &amp; MUFAP Live</div>
+            <div className="text-[11px] text-slate-500">Mutual Funds &amp; MUFAP Live</div>
           </div>
 
           <div className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200 space-y-1">
@@ -933,12 +966,16 @@ export function WealthCalculatorsView({
           </table>
         </div>
       </section>
+        </>
+      )}
 
-      {/* Interactive 4-Tab Financial Calculator Studio */}
-      <section
-        data-testid="financial-calculators-studio"
-        className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
-      >
+      {showCalculators && (
+        <>
+          {/* Interactive 4-Tab Financial Calculator Studio */}
+          <section
+            data-testid="financial-calculators-studio"
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+          >
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-2">
             <Calculator className="w-4 h-4 text-emerald-700" aria-hidden="true" />
@@ -981,6 +1018,134 @@ export function WealthCalculatorsView({
             })}
           </div>
         </div>
+
+        {mode === 'CALCULATORS' && (
+          <form
+            onSubmit={handleSaveReserves}
+            className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800">
+                Calculator Baseline Assumptions (Synced with your Wealth Profile)
+              </span>
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:opacity-50"
+              >
+                {savingSettings ? 'Saving...' : 'Save Assumptions'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+              <div>
+                <label htmlFor="calc-salary" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Salary (PKR/mo)
+                </label>
+                <input
+                  id="calc-salary"
+                  type="number"
+                  min="0"
+                  step="5000"
+                  value={salaryInput}
+                  onChange={(e) => setSalaryInput(e.target.value)}
+                  className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="calc-expenses" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Expenses (PKR/mo)
+                </label>
+                <input
+                  id="calc-expenses"
+                  type="number"
+                  min="0"
+                  step="2000"
+                  value={expensesInput}
+                  onChange={(e) => setExpensesInput(e.target.value)}
+                  className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="calc-invest" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Monthly SIP (PKR)
+                </label>
+                <input
+                  id="calc-invest"
+                  type="number"
+                  min="0"
+                  step="2000"
+                  value={extraInvestInput}
+                  onChange={(e) => setExtraInvestInput(e.target.value)}
+                  className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="calc-age" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Current Age
+                </label>
+                <input
+                  id="calc-age"
+                  type="number"
+                  min="15"
+                  max="85"
+                  value={currentAgeInput}
+                  onChange={(e) => setCurrentAgeInput(e.target.value)}
+                  className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="calc-retire-age" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Retire Age
+                </label>
+                <input
+                  id="calc-retire-age"
+                  type="number"
+                  min="25"
+                  max="95"
+                  value={retirementAgeInput}
+                  onChange={(e) => setRetirementAgeInput(e.target.value)}
+                  className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="calc-return" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Return %
+                </label>
+                <input
+                  id="calc-return"
+                  type="number"
+                  step="0.5"
+                  value={expectedReturnInput}
+                  onChange={(e) => setExpectedReturnInput(e.target.value)}
+                  className="w-full h-8 px-2 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="calc-swr" className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Infl / SWR %
+                </label>
+                <div className="grid grid-cols-2 gap-1">
+                  <input
+                    aria-label="Inflation %"
+                    type="number"
+                    step="0.5"
+                    value={inflationInput}
+                    onChange={(e) => setInflationInput(e.target.value)}
+                    className="w-full h-8 px-1.5 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    aria-label="Safe withdrawal %"
+                    type="number"
+                    step="0.25"
+                    value={swrInput}
+                    onChange={(e) => setSwrInput(e.target.value)}
+                    className="w-full h-8 px-1.5 font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+          </form>
+        )}
 
         {/* Tab 1: FIRE Calculator */}
         {calcTab === 'FIRE' && (
@@ -1170,9 +1335,9 @@ export function WealthCalculatorsView({
                 {(
                   [
                     { label: 'Living Essentials', val: essentialsPct, set: setEssentialsPct },
-                    { label: 'PQFT Emergency Top-up', val: emergencyPct, set: setEmergencyPct },
+                    { label: 'Emergency Fund Top-up', val: emergencyPct, set: setEmergencyPct },
                     { label: 'PSX Shariah Equities', val: psxEquitiesPct, set: setPsxEquitiesPct },
-                    { label: 'Mahaana Retirement VPS', val: retirementVpsPct, set: setRetirementVpsPct },
+                    { label: 'Retirement Fund (VPS)', val: retirementVpsPct, set: setRetirementVpsPct },
                     { label: 'Sadaqah & Goals', val: sadaqahGoalsPct, set: setSadaqahGoalsPct },
                   ] as const
                 ).map((item) => (
@@ -1330,6 +1495,8 @@ export function WealthCalculatorsView({
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }

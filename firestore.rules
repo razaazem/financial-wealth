@@ -101,7 +101,8 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'id', 'ownerId', 'portfolioId', 'provider', 'fundName', 'accountType', 'riskProfile',
-        'units', 'nav', 'investedAmount', 'currentValue', 'purchaseDate', 'lastUpdatedSource', 'createdAt', 'updatedAt'
+        'units', 'nav', 'investedAmount', 'currentValue', 'purchaseDate', 'lastUpdatedSource',
+        'mufapFundCode', 'manualNavLocked', 'createdAt', 'updatedAt'
       ])
       && data.id is string && data.id == fundId && isValidId(data.id)
       && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
@@ -116,6 +117,8 @@ service cloud.firestore {
       && data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 10000000000
       && (!('purchaseDate' in data) || (data.purchaseDate is string && data.purchaseDate.size() >= 4 && data.purchaseDate.size() <= 24))
       && data.lastUpdatedSource in ['MANUAL', 'SNAP_UPLOAD', 'MUFAP_SYNC']
+      && (!('mufapFundCode' in data) || (data.mufapFundCode is string && data.mufapFundCode.size() >= 1 && data.mufapFundCode.size() <= 48))
+      && (!('manualNavLocked' in data) || data.manualNavLocked is bool)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -240,6 +243,37 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidPersonalAsset(data, userId, assetId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'category', 'name', 'quantity', 'unitLabel', 'unitPricePkr',
+        'currentValue', 'investedAmount', 'institutionOrLocation', 'purchaseDate', 'note',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'category', 'name', 'quantity', 'unitLabel', 'unitPricePkr',
+        'currentValue', 'investedAmount', 'institutionOrLocation', 'purchaseDate',
+        'autoSyncMarket', 'note', 'createdAt', 'updatedAt'
+      ])
+      && data.id is string && data.id == assetId && isValidId(data.id)
+      && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+      && data.category in [
+        'GOLD_SILVER', 'BANK_CASH', 'NATIONAL_SAVINGS', 'PRIZE_BONDS',
+        'REAL_ESTATE', 'CRYPTO_FOREX', 'VEHICLES_BUSINESS', 'OTHER_ASSET'
+      ]
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+      && data.quantity is number && data.quantity >= 0 && data.quantity <= 1000000000
+      && data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 32
+      && data.unitPricePkr is number && data.unitPricePkr >= 0 && data.unitPricePkr <= 100000000000
+      && data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 1000000000000
+      && data.investedAmount is number && data.investedAmount >= 0 && data.investedAmount <= 1000000000000
+      && data.institutionOrLocation is string && data.institutionOrLocation.size() <= 120
+      && data.purchaseDate is string && data.purchaseDate.size() >= 4 && data.purchaseDate.size() <= 24
+      && (!('autoSyncMarket' in data) || data.autoSyncMarket is bool)
+      && data.note is string && data.note.size() <= 240
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -314,7 +348,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (!('portfolioId' in existing()) || incoming().portfolioId == existing().portfolioId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'portfolioId', 'fundName', 'provider', 'accountType', 'riskProfile', 'units', 'nav', 'investedAmount', 'currentValue', 'purchaseDate', 'lastUpdatedSource', 'updatedAt'
+            'portfolioId', 'fundName', 'provider', 'accountType', 'riskProfile', 'units', 'nav', 'investedAmount', 'currentValue', 'purchaseDate', 'lastUpdatedSource', 'mufapFundCode', 'manualNavLocked', 'updatedAt'
           ]);
         allow delete: if isVerified() && isOwner(userId) && isValidId(fundId) && existing().ownerId == request.auth.uid;
       }
@@ -414,6 +448,28 @@ service cloud.firestore {
             'retirementAge', 'expectedAnnualReturnPct', 'inflationPct', 'safeWithdrawalPct', 'updatedAt'
           ]);
         allow delete: if isVerified() && isOwner(userId) && isValidId(settingId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /assets/{assetId} {
+        allow get: if isOwner(userId) && isValidId(assetId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(assetId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidPersonalAsset(incoming(), userId, assetId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isOwner(userId) && isValidId(assetId)
+          && isValidPersonalAsset(incoming(), userId, assetId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'name', 'quantity', 'unitLabel', 'unitPricePkr',
+            'currentValue', 'investedAmount', 'institutionOrLocation', 'purchaseDate',
+            'autoSyncMarket', 'note', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isOwner(userId) && isValidId(assetId) && existing().ownerId == request.auth.uid;
       }
     }
   }

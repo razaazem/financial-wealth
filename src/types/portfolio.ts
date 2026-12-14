@@ -116,6 +116,34 @@ export interface FundAccount {
   currentValue: number;
   purchaseDate?: string;
   lastUpdatedSource: FundUpdateSource;
+  mufapFundCode?: string;
+  manualNavLocked?: boolean;
+}
+
+export type PersonalAssetCategory =
+  | 'GOLD_SILVER'
+  | 'BANK_CASH'
+  | 'NATIONAL_SAVINGS'
+  | 'PRIZE_BONDS'
+  | 'REAL_ESTATE'
+  | 'CRYPTO_FOREX'
+  | 'VEHICLES_BUSINESS'
+  | 'OTHER_ASSET';
+
+export interface PersonalAsset {
+  id: string;
+  ownerId: string;
+  category: PersonalAssetCategory;
+  name: string;
+  quantity: number;
+  unitLabel: string;
+  unitPricePkr: number;
+  currentValue: number;
+  investedAmount: number;
+  institutionOrLocation: string;
+  purchaseDate: string;
+  autoSyncMarket?: boolean;
+  note: string;
 }
 
 export interface DividendRecord {
@@ -207,7 +235,10 @@ export interface MufapFundNav {
   fundCode: string;
   fundName: string;
   provider: FundProvider;
+  amcName?: string;
   category: string;
+  isShariah?: boolean;
+  riskProfileLabel?: string;
   nav: number;
   ytdReturnPct: number;
   oneYearReturnPct?: number;
@@ -219,7 +250,13 @@ export interface MufapFundNav {
   topHoldings?: FundTopHolding[];
 }
 
-export type PsxIndexCode = 'KMI30' | 'KSE100' | 'KMIALLSHR' | 'ALLSHR' | 'PSXDIV20';
+export type PsxIndexCode =
+  | 'KMI30'
+  | 'KSE100'
+  | 'KMIALLSHR'
+  | 'MZNPETF'
+  | 'ALLSHR'
+  | 'PSXDIV20';
 
 export interface PsxIndexQuote {
   code: PsxIndexCode;
@@ -236,6 +273,26 @@ export interface DividendAnnouncement {
   exDate: string;
   payoutDate: string;
   title: string;
+  source: 'LIVE_DPS_PSX' | 'PSX_SCHEDULE';
+}
+
+export type PsxAnnouncementCategory =
+  | 'AGM'
+  | 'EOGM'
+  | 'BOOK_CLOSURE'
+  | 'PAYOUT'
+  | 'BOARD_MEETING'
+  | 'FINANCIAL_RESULTS'
+  | 'NOTICE';
+
+export interface PsxCorporateAnnouncement {
+  id: string;
+  symbol: string;
+  title: string;
+  category: PsxAnnouncementCategory;
+  date: string;
+  url: string;
+  isShariahTop40: boolean;
   source: 'LIVE_DPS_PSX' | 'PSX_SCHEDULE';
 }
 
@@ -279,13 +336,32 @@ export interface ExtractedNavUpdate {
   validityDate?: string;
 }
 
-export type SnapshotHoldingSyncMode = 'SYNC_SNAPSHOT' | 'ADD_SHARES';
+export type HoldingImportResolution = 'REPLACE_TOTAL' | 'ADD_NEW_ONLY' | 'SKIP';
+
+export interface ExtractedPersonalAssetDraft {
+  category: PersonalAssetCategory;
+  name: string;
+  quantity: number;
+  unitLabel: string;
+  unitPricePkr: number;
+  currentValue: number;
+  investedAmount: number;
+  institutionOrLocation?: string;
+}
 
 export interface SnapshotExtractionResponse {
-  snapshotType: 'INVESTIFY_PSX' | 'MUFAP_FUNDS' | 'PQFT_MUTUAL_FUND' | 'MAHAANA_RETIREMENT' | 'MIXED';
+  snapshotType:
+    | 'INVESTIFY_PSX'
+    | 'MUFAP_FUNDS'
+    | 'PQFT_MUTUAL_FUND'
+    | 'MAHAANA_RETIREMENT'
+    | 'EXCEL_CSV'
+    | 'PDF_STATEMENT'
+    | 'MIXED';
   summaryNote: string;
   holdings: ExtractedHoldingDraft[];
   funds: ExtractedFundDraft[];
+  personalAssets?: ExtractedPersonalAssetDraft[];
   navUpdates?: ExtractedNavUpdate[];
 }
 
@@ -592,10 +668,69 @@ export interface FullNetWorthSummary {
   manualEmergencyCash: number;
   totalEmergencyReserve: number;
   freeCashAllPortfolios: number;
+  goldSilverTotal: number;
+  bankCashTotal: number;
+  nationalSavingsPrizeBondsTotal: number;
+  realEstateOtherTotal: number;
+  personalAssetsTotal: number;
   loansGivenActive: number;
   loansBorrowedActive: number;
   grossAssets: number;
   totalLiabilities: number;
   netWorth: number;
 }
+
+export interface FipiLipiGroupFlow {
+  clientType: string;
+  netMlnUsd: number;
+  grossBuyMlnUsd: number;
+  grossSellMlnUsd: number;
+}
+
+export interface CommodityRate {
+  id: 'GOLD_24K_TOLA' | 'GOLD_22K_TOLA' | 'SILVER_TOLA' | 'BRENT_CRUDE' | 'PETROL_LITRE' | 'DIESEL_LITRE';
+  label: string;
+  unit: string;
+  price: number;
+  currency: 'PKR' | 'USD';
+  changePct: number;
+  sourceLabel: string;
+}
+
+export interface ForexCurrencyRate {
+  code: string;
+  name: string;
+  buyPkr: number;
+  sellPkr: number;
+  changePct: number;
+  isFeatured: boolean;
+}
+
+export interface PrizeBondDrawInfo {
+  denomination: number;
+  lastDrawDate: string;
+  nextDrawDate: string;
+  city: string;
+  firstPrizePkr: number;
+  winningNumberSample: string;
+}
+
+export interface MarketOverviewData {
+  updatedAt: string;
+  sourceStatus: 'LIVE_COMBINED' | 'REFERENCE_FEED';
+  fearGreedScore: number;
+  fearGreedLabel: 'Extreme Fear' | 'Fear' | 'Neutral' | 'Greed' | 'Extreme Greed';
+  fearGreedDrivers: {
+    momentumPct: number;
+    breadthPct: number;
+    volumeRatio: number;
+  };
+  fipiNetMlnUsd: number;
+  lipiNetMlnUsd: number;
+  fipiLipiGroups: FipiLipiGroupFlow[];
+  commodities: CommodityRate[];
+  forexRates: ForexCurrencyRate[];
+  prizeBonds: PrizeBondDrawInfo[];
+}
+
 

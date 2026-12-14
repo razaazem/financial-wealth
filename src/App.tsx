@@ -1,33 +1,56 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  ArrowRight,
+  BadgeDollarSign,
+  BarChart3,
   Bell,
+  Briefcase,
   Calculator,
+  Check,
+  ChevronDown,
+  ChevronRight,
   CloudUpload,
+  Coins,
   Download,
+  Flame,
   FolderKanban,
+  Fuel,
+  Gauge,
+  Globe2,
   Landmark,
   LayoutDashboard,
   Layers,
-  LogIn,
-  LogOut,
+  Link2,
+  Megaphone,
   RefreshCw,
   Scale,
+  ShieldCheck,
+  Ticket,
+  TrendingUp,
   Upload,
   UserCheck,
   Wallet,
+  Wrench,
 } from 'lucide-react';
 import { auth, signInWithGoogle, signOutUser } from './firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { OverviewView } from './components/OverviewView';
+import { OverviewView, type DashboardNavigationTarget } from './components/OverviewView';
 import { HoldingsView, type StockTradeSubmitPayload } from './components/HoldingsView';
 import { Kmi30ScreenerView } from './components/Kmi30ScreenerView';
 import { RebalanceView } from './components/RebalanceView';
 import { FundsRetirementView } from './components/FundsRetirementView';
+import { PersonalAssetsView } from './components/PersonalAssetsView';
+import { MarketsHubView, type MarketsSection } from './components/MarketsHubView';
+import { ToolsHubView } from './components/ToolsHubView';
 import { DividendsAlertsView } from './components/DividendsAlertsView';
-import { WealthCalculatorsView } from './components/WealthCalculatorsView';
-import { SnapshotImportModal } from './components/SnapshotImportModal';
+import { WealthCalculatorsView, type CalculatorTab } from './components/WealthCalculatorsView';
+import {
+  SnapshotImportModal,
+  type SnapshotCommitPayload,
+} from './components/SnapshotImportModal';
 import { PortfolioManagerModal } from './components/PortfolioManagerModal';
+import { LinkAccountModal } from './components/LinkAccountModal';
 import {
   DEFAULT_PORTFOLIO_ID,
   DEFAULT_PSX_INDICES,
@@ -45,10 +68,12 @@ import {
   revalueFundsWithMufapNavs,
   summarizeAllPortfolios,
 } from './utils/portfolioMath';
+import { resolveImportedHoldingsMerge } from './utils/fileImportParsers';
 import { downloadPortfolioExcel } from './utils/excelExport';
 import {
   createRecordId,
   deleteCloudAlert,
+  deleteCloudAsset,
   deleteCloudDividend,
   deleteCloudFund,
   deleteCloudHolding,
@@ -68,6 +93,7 @@ import {
   syncLocalPortfolioToCloud,
   updateCloudUserSettings,
   upsertCloudAlert,
+  upsertCloudAsset,
   upsertCloudDividend,
   upsertCloudFund,
   upsertCloudHolding,
@@ -78,48 +104,146 @@ import {
 import type {
   DividendAnnouncement,
   DividendRecord,
-  ExtractedFundDraft,
-  ExtractedHoldingDraft,
   FundAccount,
   Kmi30Stock,
   LoanRecord,
+  MarketOverviewData,
   MarketSyncStatus,
   MufapFundNav,
+  PersonalAsset,
   PortfolioAccount,
   PortfolioStrategyType,
   PriceAlert,
+  PsxCorporateAnnouncement,
   PsxHolding,
-  RebalanceRow,
   TaxFilerStatus,
   TradeTransaction,
   WealthSettings,
 } from './types/portfolio';
 
-type NavTab =
-  | 'overview'
-  | 'holdings'
-  | 'screener'
-  | 'rebalance'
-  | 'funds'
-  | 'dividends'
-  | 'wealth';
+type NavTab = 'overview' | 'portfolio' | 'screener' | 'rebalance' | 'markets' | 'tools';
+type PortfolioSubTab = 'holdings' | 'funds' | 'assets' | 'wealth_loans';
+type ToolsSubTab = 'calculators' | 'dividends' | 'planners';
+type ToolsFlyoutCategory = 'GENERAL' | 'STOCKS' | 'FOREX' | 'CRYPTO' | 'ECONOMY';
 
-const TAB_LABELS: Record<NavTab, string> = {
-  overview: 'Dashboard',
-  holdings: 'Holdings',
-  screener: 'Screener',
-  rebalance: 'Diversify',
-  funds: 'Funds',
-  dividends: 'Dividends',
-  wealth: 'Wealth & Plan',
+const TOOLS_FLYOUT_SECTIONS: Record<
+  ToolsFlyoutCategory,
+  {
+    heading: string;
+    groups: Array<{
+      groupTitle?: string;
+      links: Array<{ toolId: string; label: string; subtitle?: string }>;
+    }>;
+  }
+> = {
+  GENERAL: {
+    heading: 'General',
+    groups: [
+      {
+        links: [
+          { toolId: 'salary_tax', label: 'Salary Tax Calculator' },
+          { toolId: 'zakat', label: 'Zakat Calculator' },
+          { toolId: 'home_finance', label: 'Apna Ghar Calculator', subtitle: 'Home financing installment estimate' },
+          { toolId: 'micro_finance', label: 'Micro Finance Loan Calculator' },
+        ],
+      },
+      {
+        groupTitle: 'Investing & Planning',
+        links: [
+          { toolId: 'cagr', label: 'CAGR Calculator', subtitle: 'Compound annual growth rate' },
+          { toolId: 'sip', label: 'SIP Calculator', subtitle: 'Returns on monthly investing' },
+          { toolId: 'depreciation', label: 'Depreciation Calculator' },
+          { toolId: 'pkr_converter', label: 'X-Rate Calculator', subtitle: 'Currency exchange conversion' },
+          { toolId: 'fire_number', label: 'FIRE & Retirement Planner', subtitle: 'Corpus projection & safe withdrawal' },
+        ],
+      },
+    ],
+  },
+  STOCKS: {
+    heading: 'Stocks & PSX Equity',
+    groups: [
+      {
+        links: [
+          { toolId: 'brokerage', label: 'PSX Brokerage & CDC Calculator', subtitle: 'Commission, CDC & SST breakdown' },
+          { toolId: 'avg_price', label: 'Average Buy Price', subtitle: 'Multi-lot weighted entry cost' },
+          { toolId: 'cgt_tax', label: 'PSX Capital Gains Tax (CGT)', subtitle: 'Filer vs Non-Filer tax estimate' },
+          { toolId: 'dividend_income', label: 'Dividend Income & Tax Calculator', subtitle: 'Gross vs Net WHT dividend payout' },
+        ],
+      },
+      {
+        groupTitle: 'Valuation & Technicals',
+        links: [
+          { toolId: 'intrinsic_value', label: 'DCF Intrinsic Value', subtitle: 'Fair value from live EPS & growth' },
+          { toolId: 'graham_number', label: 'Graham Number', subtitle: 'Defensive PSX value screen' },
+          { toolId: 'shariah_check', label: 'Shariah KMI 4-Rule Audit', subtitle: 'Debt, non-compliant income & purification' },
+          { toolId: 'pivot_points', label: 'Pivot Points & Fibonacci', subtitle: 'Support & resistance zones' },
+        ],
+      },
+    ],
+  },
+  FOREX: {
+    heading: 'Forex & Commodities',
+    groups: [
+      {
+        links: [
+          { toolId: 'pkr_converter', label: 'Live PKR Currency Converter', subtitle: 'USD, SAR, AED, GBP, EUR, CAD open market' },
+          { toolId: 'gold_price', label: 'Gold & Silver Rate Calculator', subtitle: '24K, 22K, 21K, 18K live Sarafa valuation' },
+          { toolId: 'tola_gram', label: 'Tola to Gram Weight Converter', subtitle: 'Convert Tola, Masha & Grams cleanly' },
+        ],
+      },
+    ],
+  },
+  CRYPTO: {
+    heading: 'Digital Assets & Risk',
+    groups: [
+      {
+        links: [
+          { toolId: 'position_size', label: 'Position Sizing Calculator', subtitle: 'Fixed % portfolio risk allocation' },
+          { toolId: 'risk_reward', label: 'Risk / Reward Ratio', subtitle: 'Stop-loss to take-profit ratio' },
+          { toolId: 'compound_interest', label: 'Compound Growth Simulator', subtitle: 'Monthly compounding projection' },
+        ],
+      },
+    ],
+  },
+  ECONOMY: {
+    heading: 'Pakistan Economy & Savings',
+    groups: [
+      {
+        links: [
+          { toolId: 'national_savings', label: 'National Savings (CDNS) Profit', subtitle: 'Behbood, Defence & Regular Income' },
+          { toolId: 'tbills', label: 'Pakistan T-Bills Yield Calculator', subtitle: '3M, 6M & 12M auction yield estimate' },
+          { toolId: 'pib_bonds', label: 'PIB Bonds Income Calculator' },
+          { toolId: 'inflation', label: 'PKR Inflation Purchasing Power', subtitle: 'Real inflation-adjusted erosion' },
+          { toolId: 'vps_pension', label: 'VPS Section 63 Tax Credit', subtitle: 'Instant income tax refund savings' },
+        ],
+      },
+    ],
+  },
 };
 
 function AppShell() {
   const initialLocal = useMemo(() => loadLocalPortfolio(), []);
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [portfolioSubTab, setPortfolioSubTab] = useState<PortfolioSubTab>('holdings');
+  const [toolsSubTab, setToolsSubTab] = useState<ToolsSubTab>('calculators');
+  const [preferredCalcTab, setPreferredCalcTab] = useState<CalculatorTab>('FIRE');
+  const [preferredMarketsSection, setPreferredMarketsSection] =
+    useState<MarketsSection>('STOCKS');
+  const [preferredToolId, setPreferredToolId] = useState<string>('salary_tax');
+
   const [snapModalOpen, setSnapModalOpen] = useState(false);
   const [portfolioManagerOpen, setPortfolioManagerOpen] = useState(false);
+  const [linkAccountOpen, setLinkAccountOpen] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [portfolioMenuOpen, setPortfolioMenuOpen] = useState(false);
+  const [marketsMenuOpen, setMarketsMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [toolsFlyoutCategory, setToolsFlyoutCategory] =
+    useState<ToolsFlyoutCategory>('GENERAL');
+
+  const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
+  const topNavMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Auth & Cloud State
   const [authReady, setAuthReady] = useState(false);
@@ -132,6 +256,8 @@ function AppShell() {
   const [kmi30Universe, setKmi30Universe] = useState<Kmi30Stock[]>(KMI30_UNIVERSE);
   const [mufapNavs, setMufapNavs] = useState<MufapFundNav[]>(MUFAP_REFERENCE_FUNDS);
   const [dividendAnnouncements, setDividendAnnouncements] = useState<DividendAnnouncement[]>([]);
+  const [agmNotices, setAgmNotices] = useState<PsxCorporateAnnouncement[]>([]);
+  const [marketOverview, setMarketOverview] = useState<MarketOverviewData | null>(null);
   const [marketStatus, setMarketStatus] = useState<MarketSyncStatus>({
     psxSource: 'REFERENCE_SNAPSHOT',
     mufapSource: 'REFERENCE_SNAPSHOT',
@@ -144,7 +270,7 @@ function AppShell() {
   });
   const [syncingMarket, setSyncingMarket] = useState(false);
 
-  // Multi-Portfolio State
+  // Multi-Portfolio & Multi-Asset State
   const [taxFilerStatus, setTaxFilerStatus] = useState<TaxFilerStatus>(initialLocal.taxFilerStatus);
   const [minStockTarget, setMinStockTarget] = useState(initialLocal.minStockTarget);
   const [maxStockCap, setMaxStockCap] = useState(initialLocal.maxStockCap);
@@ -156,6 +282,9 @@ function AppShell() {
   const [alerts, setAlerts] = useState<PriceAlert[]>(initialLocal.alerts);
   const [trades, setTrades] = useState<TradeTransaction[]>(initialLocal.trades);
   const [loans, setLoans] = useState<LoanRecord[]>(initialLocal.loans);
+  const [personalAssets, setPersonalAssets] = useState<PersonalAsset[]>(
+    initialLocal.personalAssets ?? [],
+  );
   const [wealthSettings, setWealthSettings] = useState<WealthSettings>(
     initialLocal.wealthSettings,
   );
@@ -167,6 +296,11 @@ function AppShell() {
   const revaluedNavKeysRef = useRef<Set<string>>(new Set());
   const stagedDivKeysRef = useRef<Set<string>>(new Set());
   const manualNavOverrideIdsRef = useRef<Set<string>>(new Set());
+
+  const goldTola24kPkr =
+    marketOverview?.commodities.find((c) => c.id === 'GOLD_24K_TOLA')?.price ?? 288400;
+  const silverTolaPkr =
+    marketOverview?.commodities.find((c) => c.id === 'SILVER_TOLA')?.price ?? 3390;
 
   const universeMap = useMemo(
     () => Object.fromEntries(kmi30Universe.map((s) => [s.symbol, s])),
@@ -188,6 +322,7 @@ function AppShell() {
         alerts,
         trades,
         loans,
+        personalAssets,
         wealthSettings,
       });
     }
@@ -204,6 +339,7 @@ function AppShell() {
     alerts,
     trades,
     loans,
+    personalAssets,
     wealthSettings,
   ]);
 
@@ -252,6 +388,7 @@ function AppShell() {
               setAlerts(cloudData.alerts);
               setTrades(cloudData.trades);
               setLoans(cloudData.loans);
+              setPersonalAssets(cloudData.personalAssets);
               setWealthSettings(cloudData.wealthSettings);
               setCloudLoading(false);
             },
@@ -279,6 +416,7 @@ function AppShell() {
         setAlerts(local.alerts);
         setTrades(local.trades);
         setLoans(local.loans);
+        setPersonalAssets(local.personalAssets ?? []);
         setWealthSettings(local.wealthSettings);
         setCloudLoading(false);
       }
@@ -294,12 +432,17 @@ function AppShell() {
   const syncMarketData = useCallback(async (force = false) => {
     setSyncingMarket(true);
     try {
-      const res = await fetch(`/api/market/sync${force ? '?force=1' : ''}`);
-      if (!res.ok) throw new Error('Market sync unavailable');
-      const data = (await res.json()) as {
+      const qs = force ? '?force=1' : '';
+      const [marketRes, overviewRes] = await Promise.all([
+        fetch(`/api/market/sync${qs}`),
+        fetch(`/api/markets/overview${qs}`).catch(() => null),
+      ]);
+      if (!marketRes.ok) throw new Error('Market sync unavailable');
+      const data = (await marketRes.json()) as {
         stocks: Kmi30Stock[];
         mufapFunds: MufapFundNav[];
         dividendAnnouncements?: DividendAnnouncement[];
+        agmNotices?: PsxCorporateAnnouncement[];
         status: MarketSyncStatus;
       };
       if (Array.isArray(data.stocks) && data.stocks.length > 0) {
@@ -311,8 +454,18 @@ function AppShell() {
       if (Array.isArray(data.dividendAnnouncements)) {
         setDividendAnnouncements(data.dividendAnnouncements);
       }
+      if (Array.isArray(data.agmNotices)) {
+        setAgmNotices(data.agmNotices);
+      }
       if (data.status) {
         setMarketStatus(data.status);
+      }
+
+      if (overviewRes && overviewRes.ok) {
+        const overviewJson = (await overviewRes.json()) as MarketOverviewData;
+        if (overviewJson && Array.isArray(overviewJson.forexRates)) {
+          setMarketOverview(overviewJson);
+        }
       }
     } catch {
       // Keep existing market quotes gracefully
@@ -324,6 +477,35 @@ function AppShell() {
   useEffect(() => {
     syncMarketData(false);
   }, [syncMarketData]);
+
+  useEffect(() => {
+    if (!workspaceMenuOpen && !portfolioMenuOpen && !marketsMenuOpen && !toolsMenuOpen) return;
+    function handleOutsideClick(event: MouseEvent) {
+      const target = event.target as Node;
+      if (workspaceMenuRef.current && !workspaceMenuRef.current.contains(target)) {
+        setWorkspaceMenuOpen(false);
+      }
+      if (topNavMenuRef.current && !topNavMenuRef.current.contains(target)) {
+        setPortfolioMenuOpen(false);
+        setMarketsMenuOpen(false);
+        setToolsMenuOpen(false);
+      }
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setWorkspaceMenuOpen(false);
+        setPortfolioMenuOpen(false);
+        setMarketsMenuOpen(false);
+        setToolsMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [workspaceMenuOpen, portfolioMenuOpen, marketsMenuOpen, toolsMenuOpen]);
 
   const lookupPsxSymbol = useCallback(async (rawSymbol: string): Promise<Kmi30Stock | null> => {
     const clean = rawSymbol.trim().toUpperCase();
@@ -548,16 +730,6 @@ function AppShell() {
     showToast(`Updated "${updated.name}" settings.`);
   }
 
-  async function handleAddCashToFreeCash(addPkr: number) {
-    if (!activePortfolio || addPkr <= 0) return;
-    const updated: PortfolioAccount = {
-      ...activePortfolio,
-      freeCash: Number(((activePortfolio.freeCash ?? 0) + addPkr).toFixed(2)),
-    };
-    if (user) await upsertCloudPortfolio(user.uid, updated, false);
-    setPortfolios((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-  }
-
   async function handleDeletePortfolio(portfolioId: string) {
     if (portfolios.length <= 1) {
       throw new Error('Create another portfolio before deleting your only remaining portfolio.');
@@ -654,44 +826,6 @@ function AppShell() {
     return { ok: true };
   }
 
-  async function handleAddOrMergeHolding(draft: Omit<PsxHolding, 'id' | 'ownerId'>) {
-    const targetPortfolioId = draft.portfolioId || currentPortfolioId;
-    const existing = holdings.find(
-      (h) =>
-        (h.portfolioId || DEFAULT_PORTFOLIO_ID) === targetPortfolioId &&
-        h.symbol === draft.symbol,
-    );
-    if (existing) {
-      const totalShares = existing.shares + draft.shares;
-      const weightedAvg =
-        totalShares > 0
-          ? (existing.shares * existing.avgCost + draft.shares * draft.avgCost) / totalShares
-          : draft.avgCost;
-      const updated: PsxHolding = {
-        ...existing,
-        portfolioId: existing.portfolioId || targetPortfolioId,
-        shares: totalShares,
-        avgCost: Number(weightedAvg.toFixed(2)),
-        currentPrice: draft.currentPrice,
-        source: draft.source,
-      };
-      if (user) await upsertCloudHolding(user.uid, updated, false);
-      setHoldings((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
-      showToast(`Updated ${updated.symbol} position (${updated.shares} shares).`);
-      return;
-    }
-
-    const newHolding: PsxHolding = {
-      ...draft,
-      portfolioId: targetPortfolioId,
-      id: createRecordId(`hold_${draft.symbol}`),
-      ownerId: user?.uid ?? 'demo',
-    };
-    if (user) await upsertCloudHolding(user.uid, newHolding, true);
-    setHoldings((prev) => [...prev, newHolding]);
-    showToast(`Added ${newHolding.symbol} to ${activePortfolio?.name ?? 'portfolio'}.`);
-  }
-
   async function handleUpdateHolding(updated: PsxHolding) {
     const withPortfolio: PsxHolding = {
       ...updated,
@@ -713,63 +847,6 @@ function AppShell() {
     if (user) await deleteCloudTrade(user.uid, id);
     setTrades((prev) => prev.filter((t) => t.id !== id));
     showToast('Removed trade log entry.');
-  }
-
-  async function handleApplyRebalance(rows: RebalanceRow[]) {
-    const rowMap = new Map(rows.filter((r) => r.deltaShares !== 0).map((r) => [r.symbol, r]));
-    if (rowMap.size === 0) return;
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const nextHoldings: PsxHolding[] = [];
-    const newTrades: TradeTransaction[] = [];
-
-    for (const h of holdings) {
-      const belongsHere = (h.portfolioId || DEFAULT_PORTFOLIO_ID) === currentPortfolioId;
-      const order = belongsHere ? rowMap.get(h.symbol) : undefined;
-      if (!order) {
-        nextHoldings.push(h);
-        continue;
-      }
-
-      const side = order.deltaShares > 0 ? 'BUY' : 'SELL';
-      const qty = Math.abs(order.deltaShares);
-      const realized =
-        side === 'SELL' ? Number(((order.livePrice - h.avgCost) * qty).toFixed(2)) : 0;
-      const tradeEntry: TradeTransaction = {
-        id: createRecordId(`trd_reb_${h.symbol}`),
-        ownerId: user?.uid ?? 'demo',
-        portfolioId: currentPortfolioId,
-        symbol: h.symbol,
-        side,
-        shares: qty,
-        price: Number(order.livePrice.toFixed(2)),
-        totalAmount: Number((qty * order.livePrice).toFixed(2)),
-        realizedPnl: realized,
-        tradeDate: todayStr,
-        note: 'Portfolio Rebalance',
-      };
-      newTrades.push(tradeEntry);
-      if (user) await recordCloudTrade(user.uid, tradeEntry);
-
-      if (order.targetShares <= 0) {
-        if (user) await deleteCloudHolding(user.uid, h.id);
-        continue;
-      }
-      const updated: PsxHolding = {
-        ...h,
-        portfolioId: h.portfolioId || currentPortfolioId,
-        shares: order.targetShares,
-        currentPrice: order.livePrice,
-      };
-      if (user) await upsertCloudHolding(user.uid, updated, false);
-      nextHoldings.push(updated);
-    }
-
-    setHoldings(nextHoldings);
-    if (newTrades.length > 0) {
-      setTrades((prev) => [...newTrades, ...prev]);
-    }
-    showToast(`Applied ${rowMap.size} rebalance trade${rowMap.size === 1 ? '' : 's'} to PSX holdings.`);
   }
 
   async function handleAddFund(draft: Omit<FundAccount, 'id' | 'ownerId'>) {
@@ -929,24 +1006,35 @@ function AppShell() {
     }
   }
 
-  async function handleCommitSnapshotImport(
-    importedHoldings: ExtractedHoldingDraft[],
-    importedFunds: ExtractedFundDraft[],
-    source: 'INVESTIFY_SNAP' | 'INVESTIFY_CSV',
-  ) {
-    for (const h of importedHoldings) {
-      const sym = h.symbol.trim().toUpperCase();
-      const quote = universeMap[sym];
-      await handleAddOrMergeHolding({
-        symbol: sym,
-        name: h.name || quote?.name || sym,
-        sector: quote?.sector ?? 'PSX Equity',
-        shariahCategory: quote?.shariahCategory ?? 'Other Shariah',
-        shares: h.shares,
-        avgCost: h.avgCost,
-        currentPrice: h.currentPrice ?? quote?.price ?? h.avgCost,
-        isKmi30: Boolean(quote),
-        source,
+  async function handleCommitSnapshotImport(payload: SnapshotCommitPayload) {
+    const { holdingItems, funds: importedFunds, personalAssets: importedAssets, source } = payload;
+
+    const existingIds = new Set(holdings.map((h) => h.id));
+    const mergeResult = resolveImportedHoldingsMerge({
+      existingHoldings: holdings,
+      items: holdingItems,
+      portfolioId: currentPortfolioId,
+      ownerId: user?.uid ?? 'demo',
+      universeMap,
+      source,
+      generateId: createRecordId,
+    });
+
+    if (mergeResult.upsertedHoldings.length > 0) {
+      if (user) {
+        for (const h of mergeResult.upsertedHoldings) {
+          await upsertCloudHolding(user.uid, h, !existingIds.has(h.id));
+        }
+      }
+      setHoldings((prev) => {
+        const upsertedById = new Map(mergeResult.upsertedHoldings.map((u) => [u.id, u]));
+        const next = prev.map((existing) => upsertedById.get(existing.id) ?? existing);
+        for (const u of mergeResult.upsertedHoldings) {
+          if (!existingIds.has(u.id)) {
+            next.push(u);
+          }
+        }
+        return next;
       });
     }
 
@@ -964,9 +1052,58 @@ function AppShell() {
         lastUpdatedSource: 'SNAP_UPLOAD',
       });
     }
-    showToast(
-      `Imported ${importedHoldings.length} PSX holdings and ${importedFunds.length} fund accounts.`,
+
+    for (const assetDraft of importedAssets) {
+      const nextAsset: PersonalAsset = {
+        id: createRecordId('ast'),
+        ownerId: user?.uid ?? 'demo',
+        category: assetDraft.category,
+        name: assetDraft.name,
+        quantity: assetDraft.quantity,
+        unitLabel: assetDraft.unitLabel,
+        unitPricePkr: assetDraft.unitPricePkr,
+        currentValue: assetDraft.currentValue,
+        investedAmount: assetDraft.investedAmount,
+        institutionOrLocation: assetDraft.institutionOrLocation ?? '',
+        purchaseDate: new Date().toISOString().slice(0, 10),
+        autoSyncMarket: assetDraft.category === 'GOLD_SILVER',
+        note: 'Imported via File / Snapshot Analyzer',
+      };
+      await handleUpsertAsset(nextAsset, true);
+    }
+
+    const parts: string[] = [];
+    if (mergeResult.createdCount > 0) parts.push(`${mergeResult.createdCount} new stocks`);
+    if (mergeResult.syncedTotalCount > 0) parts.push(`${mergeResult.syncedTotalCount} total snapshots synced`);
+    if (mergeResult.addedSharesCount > 0) parts.push(`${mergeResult.addedSharesCount} new purchases added`);
+    if (mergeResult.skippedCount > 0) parts.push(`${mergeResult.skippedCount} skipped`);
+    if (importedFunds.length > 0) parts.push(`${importedFunds.length} funds`);
+    if (importedAssets.length > 0) parts.push(`${importedAssets.length} personal assets`);
+    showToast(`Import completed: ${parts.join(', ') || 'No new items changed'}.`);
+  }
+
+  async function handleUpsertAsset(asset: PersonalAsset, isNew: boolean) {
+    const cleanAsset: PersonalAsset = {
+      ...asset,
+      ownerId: user?.uid ?? asset.ownerId ?? 'demo',
+    };
+    if (user) await upsertCloudAsset(user.uid, cleanAsset, isNew);
+    setPersonalAssets((prev) =>
+      isNew
+        ? [cleanAsset, ...prev]
+        : prev.map((item) => (item.id === cleanAsset.id ? cleanAsset : item)),
     );
+    showToast(
+      isNew
+        ? `Added "${cleanAsset.name}" to Personal Assets.`
+        : `Updated "${cleanAsset.name}".`,
+    );
+  }
+
+  async function handleDeleteAsset(assetId: string) {
+    if (user) await deleteCloudAsset(user.uid, assetId);
+    setPersonalAssets((prev) => prev.filter((item) => item.id !== assetId));
+    showToast('Removed personal asset.');
   }
 
   async function handleUpsertLoan(loan: LoanRecord, isNew: boolean) {
@@ -1012,8 +1149,9 @@ function AppShell() {
       setAlerts(cloudData.alerts);
       setTrades(cloudData.trades);
       setLoans(cloudData.loans);
+      setPersonalAssets(cloudData.personalAssets);
       setWealthSettings(cloudData.wealthSettings);
-      showToast('Starter KMI-30, PQFT & Mahaana portfolio loaded to your cloud account.');
+      showToast('Starter KMI-30, Mutual & Retirement portfolio loaded to your cloud account.');
     } finally {
       setCloudLoading(false);
     }
@@ -1053,184 +1191,757 @@ function AppShell() {
     showToast(`Exported ${file}`);
   }
 
-  const navItems: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'holdings', label: 'Holdings', icon: Wallet },
-    { id: 'screener', label: 'Screener', icon: Layers },
-    { id: 'rebalance', label: 'Diversify', icon: Scale },
-    { id: 'funds', label: 'Funds', icon: Landmark },
-    { id: 'dividends', label: 'Dividends', icon: Bell },
-    { id: 'wealth', label: 'Wealth & Plan', icon: Calculator },
-  ];
+  const handleNavigateTarget = useCallback((target: DashboardNavigationTarget) => {
+    setPortfolioMenuOpen(false);
+    setMarketsMenuOpen(false);
+    setToolsMenuOpen(false);
+    if (target === 'holdings') {
+      setActiveTab('portfolio');
+      setPortfolioSubTab('holdings');
+    } else if (target === 'funds') {
+      setActiveTab('portfolio');
+      setPortfolioSubTab('funds');
+    } else if (target === 'assets') {
+      setActiveTab('portfolio');
+      setPortfolioSubTab('assets');
+    } else if (target === 'wealth_loans') {
+      setActiveTab('portfolio');
+      setPortfolioSubTab('wealth_loans');
+    } else if (target === 'screener') {
+      setActiveTab('screener');
+    } else if (target === 'rebalance') {
+      setActiveTab('rebalance');
+    } else if (target === 'dividends') {
+      setActiveTab('tools');
+      setToolsSubTab('dividends');
+    } else if (target === 'fire') {
+      setActiveTab('tools');
+      setToolsSubTab('planners');
+      setPreferredCalcTab('FIRE');
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
+  const openMarketsSection = useCallback((section: MarketsSection) => {
+    setPreferredMarketsSection(section);
+    setActiveTab('markets');
+    setPortfolioMenuOpen(false);
+    setMarketsMenuOpen(false);
+    setToolsMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
+  const openToolCalculator = useCallback((toolId: string) => {
+    setPreferredToolId(toolId);
+    setActiveTab('tools');
+    setToolsSubTab('calculators');
+    setPortfolioMenuOpen(false);
+    setMarketsMenuOpen(false);
+    setToolsMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
-      {/* Compact Top Utility Header */}
-      <header className="bg-white border-b border-slate-200 shrink-0">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-            <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              Mizan PSX<span className="hidden sm:inline"> Wealth</span>
+      {/* Clean Minimal Top Brand Bar with Workspace Dropdown + Link Account */}
+      <header className="bg-white border-b border-slate-200 shrink-0 relative z-40">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-13 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+              Mizan PSX Wealth
             </span>
-
-            {/* Active Portfolio Quick Selector + Manager */}
-            <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-[320px] sm:pl-3 sm:border-l sm:border-slate-200">
-              <select
-                aria-label="Active Portfolio"
-                data-testid="header-portfolio-select"
-                value={currentPortfolioId}
-                onChange={(e) => setActivePortfolioId(e.target.value)}
-                className="h-8 px-2 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg min-w-0 flex-1 w-full truncate focus:outline-none focus:ring-2 focus:ring-emerald-700"
-              >
-                {portfolioMetrics.map((m) => (
-                  <option key={m.portfolio.id} value={m.portfolio.id}>
-                    {m.portfolio.name} ({formatPkr(m.totalValueWithCash)})
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                aria-label="Manage Portfolios"
-                data-testid="manage-portfolios-btn"
-                onClick={() => setPortfolioManagerOpen(true)}
-                className="inline-flex items-center gap-1 h-8 px-2 sm:px-2.5 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap shrink-0"
-              >
-                <FolderKanban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden lg:inline">Portfolios ({portfolios.length})</span>
-              </button>
-            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => syncMarketData(true)}
-              disabled={syncingMarket}
-              className="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${syncingMarket ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{syncingMarket ? 'Syncing...' : 'Sync PSX'}</span>
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div ref={workspaceMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="header-workspace-menu-btn"
+                aria-haspopup="menu"
+                aria-expanded={workspaceMenuOpen}
+                onClick={() => setWorkspaceMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+              >
+                <span>Actions</span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              aria-label="Import Snap"
-              onClick={() => setSnapModalOpen(true)}
-              className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Import Snap</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-3 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Export Excel</span>
-              <span className="sm:hidden">Excel</span>
-            </button>
-
-            {authReady &&
-              (user ? (
-                <div className="flex items-center gap-1.5 shrink-0">
+              {workspaceMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Portfolio and workspace actions"
+                  data-testid="header-workspace-menu"
+                  className="absolute right-0 mt-1.5 w-56 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 z-50 text-xs"
+                >
                   <button
                     type="button"
-                    aria-label="Switch Google Account"
-                    data-testid="switch-google-account-btn"
-                    onClick={async () => {
-                      setAuthError(null);
-                      try {
-                        await signInWithGoogle();
-                      } catch (err) {
-                        setAuthError(err instanceof Error ? err.message : 'Account switch cancelled.');
-                      }
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      setPortfolioManagerOpen(true);
                     }}
-                    title={`Connected: ${user.email ?? user.displayName ?? 'Google Account'} — Click to switch account`}
-                    className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                    className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
                   >
-                    <UserCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                    <span className="hidden md:inline max-w-[130px] truncate">
-                      {user.email || user.displayName || 'Google Sync'}
-                    </span>
+                    <FolderKanban className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    <span>Manage Portfolios ({portfolios.length})</span>
                   </button>
                   <button
                     type="button"
-                    aria-label="Sign Out"
-                    onClick={() => signOutUser()}
-                    title="Sign out"
-                    className="inline-flex items-center gap-1 h-8 px-2 sm:px-2.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 whitespace-nowrap shrink-0"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      setSnapModalOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
                   >
-                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="hidden lg:inline">Sign Out</span>
+                    <Upload className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                    <span>Import Snapshot / CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      handleExportExcel();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    <span>Export Excel Workbook</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={syncingMarket}
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      void syncMarketData(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-emerald-700 ${syncingMarket ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{syncingMarket ? 'Syncing Live PSX & MUFAP...' : 'Sync Live PSX & MUFAP'}</span>
                   </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  aria-label="Google Cloud Sync"
-                  data-testid="google-cloud-sync-btn"
-                  onClick={async () => {
-                    setAuthError(null);
-                    try {
-                      await signInWithGoogle();
-                    } catch (err) {
-                      setAuthError(err instanceof Error ? err.message : 'Sign-in cancelled.');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 h-8 px-2 sm:px-2.5 text-xs font-medium text-slate-800 bg-slate-100 rounded-lg hover:bg-slate-200 whitespace-nowrap shrink-0"
-                >
-                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden md:inline">Google Cloud Sync</span>
-                </button>
-              ))}
+              )}
+            </div>
+
+            {authReady && (
+              <button
+                type="button"
+                aria-label="Link Account and Cloud Sync"
+                data-testid="link-account-btn"
+                onClick={() => setLinkAccountOpen(true)}
+                className={`inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 border transition-colors ${
+                  user
+                    ? 'text-emerald-900 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                    : 'text-slate-800 bg-slate-100 border-slate-200 hover:bg-slate-200'
+                }`}
+              >
+                {user ? (
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5 text-emerald-800" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline max-w-[140px] truncate">
+                  {user ? user.email || user.displayName || 'Linked' : 'Link Account'}
+                </span>
+                <span className="sm:hidden">{user ? 'Linked' : 'Link'}</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Primary Top Menu Navigation Bar */}
-      <div className="bg-white border-b border-slate-200 sticky top-0 z-30 shrink-0">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-3">
+      {/* Primary Top Menu Bar with Portfolio, Markets & Tools Interactive Dropdowns */}
+      <div ref={topNavMenuRef} className="bg-white border-b border-slate-200 sticky top-0 z-30 shrink-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-3 relative">
           <nav
             aria-label="Primary Navigation"
             data-testid="top-nav-menu"
-            className="flex items-center gap-1 overflow-x-auto no-scrollbar py-1 min-w-0"
+            className="flex flex-wrap sm:flex-nowrap items-center gap-0.5 sm:gap-1 py-1 min-w-0 w-full lg:w-auto"
           >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    window.scrollTo({ top: 0, behavior: 'instant' });
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
-                      : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
-                  }`}
+            {/* 1. Dashboard */}
+            <button
+              type="button"
+              data-testid="nav-tab-overview"
+              onClick={() => {
+                setActiveTab('overview');
+                setPortfolioMenuOpen(false);
+                setMarketsMenuOpen(false);
+                setToolsMenuOpen(false);
+                window.scrollTo({ top: 0, behavior: 'instant' });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'overview'
+                  ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
+              }`}
+            >
+              <LayoutDashboard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              <span>Dashboard</span>
+            </button>
+
+            {/* 2. Portfolio & Wealth Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="nav-tab-portfolio"
+                aria-haspopup="menu"
+                aria-expanded={portfolioMenuOpen}
+                onClick={() => {
+                  setPortfolioMenuOpen((prev) => !prev);
+                  setMarketsMenuOpen(false);
+                  setToolsMenuOpen(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'portfolio'
+                    ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
+                }`}
+              >
+                <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                <span>Portfolio &amp; Wealth</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${portfolioMenuOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {portfolioMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="portfolio-dropdown-menu"
+                  className="absolute left-0 mt-1.5 w-[min(320px,calc(100vw-1.5rem))] bg-white border border-slate-200 rounded-2xl shadow-xl py-2 z-50"
                 >
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{item.label}</span>
-                  {item.id === 'dividends' && dividendsBadgeCount > 0 && (
-                    <span className="ml-0.5 text-[11px] font-mono tabular-nums font-semibold text-amber-800 bg-amber-100 px-1.5 py-0.2 rounded">
-                      {dividendsBadgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                  <div className="px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Holdings &amp; Personal Assets
+                  </div>
+                  {(
+                    [
+                      {
+                        id: 'holdings',
+                        label: `PSX Holdings (${activeHoldings.length})`,
+                        sub: 'Equity shares, trade book & analytics',
+                        icon: Wallet,
+                      },
+                      {
+                        id: 'funds',
+                        label: `Mutual Funds & VPS (${activeFunds.length})`,
+                        sub: 'MUFAP live sync, PQFT & Mahaana',
+                        icon: Landmark,
+                      },
+                      {
+                        id: 'assets',
+                        label: `Gold, Cash & Other Assets (${personalAssets.length})`,
+                        sub: 'Bullion, Bank Cash, CDNS & Real Estate',
+                        icon: Coins,
+                      },
+                      {
+                        id: 'wealth_loans',
+                        label: 'Emergency Reserve & Loans',
+                        sub: 'Receivables, borrowings & cash runway',
+                        icon: Calculator,
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const isSubActive = activeTab === 'portfolio' && portfolioSubTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`portfolio-menu-item-${item.id}`}
+                        onClick={() => {
+                          setActiveTab('portfolio');
+                          setPortfolioSubTab(item.id);
+                          setPortfolioMenuOpen(false);
+                          window.scrollTo({ top: 0, behavior: 'instant' });
+                        }}
+                        className={`w-full px-3.5 py-2 text-left flex items-start gap-2.5 transition-colors ${
+                          isSubActive ? 'bg-emerald-50 text-emerald-950' : 'hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">{item.label}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{item.sub}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  <div className="my-1.5 border-t border-slate-100" />
+                  <div className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Active Account Switcher
+                  </div>
+                  <div className="max-h-36 overflow-y-auto px-1.5 space-y-0.5">
+                    {portfolioMetrics.map((m) => {
+                      const isCurrent = m.portfolio.id === currentPortfolioId;
+                      return (
+                        <button
+                          key={m.portfolio.id}
+                          type="button"
+                          onClick={() => {
+                            setActivePortfolioId(m.portfolio.id);
+                            setActiveTab('portfolio');
+                            setPortfolioMenuOpen(false);
+                          }}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
+                            isCurrent
+                              ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="truncate flex items-center gap-1.5">
+                            {isCurrent && <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />}
+                            <span className="truncate">{m.portfolio.name}</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-500 shrink-0">
+                            {formatPkr(m.totalValueWithCash)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-1.5 pt-1.5 border-t border-slate-100 px-2 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortfolioMenuOpen(false);
+                        setPortfolioManagerOpen(true);
+                      }}
+                      className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 rounded-lg text-center"
+                    >
+                      Manage Accounts
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortfolioMenuOpen(false);
+                        setSnapModalOpen(true);
+                      }}
+                      className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 rounded-lg text-center"
+                    >
+                      Import File / Snap
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. Screener */}
+            <button
+              type="button"
+              data-testid="nav-tab-screener"
+              onClick={() => {
+                setActiveTab('screener');
+                setPortfolioMenuOpen(false);
+                setMarketsMenuOpen(false);
+                setToolsMenuOpen(false);
+                window.scrollTo({ top: 0, behavior: 'instant' });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'screener'
+                  ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              <span>Screener</span>
+            </button>
+
+            {/* 4. Diversify */}
+            <button
+              type="button"
+              data-testid="nav-tab-rebalance"
+              onClick={() => {
+                setActiveTab('rebalance');
+                setPortfolioMenuOpen(false);
+                setMarketsMenuOpen(false);
+                setToolsMenuOpen(false);
+                window.scrollTo({ top: 0, behavior: 'instant' });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'rebalance'
+                  ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              <span>Diversify</span>
+            </button>
+
+            {/* 5. Markets 3-Column Mega-Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="nav-tab-markets"
+                aria-haspopup="menu"
+                aria-expanded={marketsMenuOpen}
+                onClick={() => {
+                  setMarketsMenuOpen((prev) => !prev);
+                  setPortfolioMenuOpen(false);
+                  setToolsMenuOpen(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'markets'
+                    ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
+                }`}
+              >
+                <Globe2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                <span>Markets</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${marketsMenuOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {marketsMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="markets-mega-menu"
+                  className="fixed md:absolute left-3 right-3 md:left-1/2 md:right-auto md:-translate-x-1/2 top-24 md:top-full mt-1.5 md:w-[740px] max-w-[calc(100vw-1.5rem)] bg-white border border-slate-200 rounded-2xl shadow-2xl p-4 sm:p-5 z-50 max-h-[82vh] overflow-y-auto"
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                    {/* Column 1: PSX Market */}
+                    <div className="space-y-3">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        PSX Market
+                      </div>
+                      <div className="space-y-1">
+                        {(
+                          [
+                            { id: 'STOCKS', label: 'Stocks', icon: TrendingUp },
+                            { id: 'INDICES', label: 'Indices', icon: BarChart3 },
+                            { id: 'ANNOUNCEMENTS', label: 'Announcements', icon: Megaphone },
+                            { id: 'FEAR_GREED', label: 'Fear & Greed Index', icon: Gauge },
+                            { id: 'FIPI_LIPI', label: 'FIPI LIPI', icon: Briefcase },
+                            { id: 'SHARIAH', label: 'Shariah Stocks', icon: ShieldCheck },
+                          ] as const
+                        ).map((entry) => {
+                          const Icon = entry.icon;
+                          return (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              role="menuitem"
+                              data-testid={`markets-menu-${entry.id}`}
+                              onClick={() => openMarketsSection(entry.id)}
+                              className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-800 hover:bg-emerald-50 hover:text-emerald-900 flex items-center gap-2.5 transition-colors"
+                            >
+                              <Icon className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+                              <span>{entry.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-600">KSE-100</span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900">
+                            {(marketStatus.kse100IndexPoints ?? 152840).toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-600">KMI-30</span>
+                          <span className="font-mono tabular-nums font-bold text-emerald-800">
+                            {marketStatus.kmi30IndexPoints.toLocaleString()} (
+                            {marketStatus.kmi30ChangePct >= 0 ? '+' : ''}
+                            {marketStatus.kmi30ChangePct.toFixed(2)}%)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Column 2: Commodities, Fuel & Prize Bonds */}
+                    <div className="space-y-3 md:border-l md:border-slate-100 md:pl-4">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Commodities, Fuel &amp; Prize Bonds
+                      </div>
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openMarketsSection('COMMODITIES')}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-800 hover:bg-amber-50 flex items-center justify-between gap-2"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Coins className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                            <span>Gold rate (24K/Tola)</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-600">
+                            {formatPkr(goldTola24kPkr)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openMarketsSection('COMMODITIES')}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-800 hover:bg-slate-50 flex items-center justify-between gap-2"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Coins className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                            <span>Silver rate (/Tola)</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-600">
+                            {formatPkr(silverTolaPkr)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openMarketsSection('COMMODITIES')}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-800 hover:bg-slate-50 flex items-center justify-between gap-2"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <TrendingUp className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                            <span>Crude oil (Brent)</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-600">
+                            ${(marketOverview?.commodities.find((c) => c.id === 'BRENT_CRUDE')?.price ?? 74.25).toFixed(2)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openMarketsSection('COMMODITIES')}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-800 hover:bg-slate-50 flex items-center justify-between gap-2"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Fuel className="w-3.5 h-3.5 text-rose-600" aria-hidden="true" />
+                            <span>Petrol &amp; Diesel price</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-slate-600">
+                            Rs {(marketOverview?.commodities.find((c) => c.id === 'PETROL_LITRE')?.price ?? 252.63).toFixed(2)}
+                          </span>
+                        </button>
+                        <div className="my-1.5 border-t border-slate-100" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="markets-menu-PRIZE_BONDS"
+                          onClick={() => openMarketsSection('PRIZE_BONDS')}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-semibold text-emerald-900 bg-emerald-50/70 hover:bg-emerald-100 flex items-center justify-between gap-2"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Ticket className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                            <span>Prize bond results &amp; checker</span>
+                          </span>
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Column 3: Currencies & PKR Converter */}
+                    <div className="space-y-3 md:border-l md:border-slate-100 md:pl-4">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Open-Market Currencies
+                      </div>
+                      <div className="space-y-1">
+                        {(marketOverview?.forexRates.filter((f) => f.isFeatured) ?? [
+                          { code: 'USD', name: 'US Dollar', buyPkr: 278.4, sellPkr: 279.6, changePct: 0.04, isFeatured: true },
+                          { code: 'SAR', name: 'Saudi Riyal', buyPkr: 74.1, sellPkr: 74.6, changePct: 0.02, isFeatured: true },
+                          { code: 'AED', name: 'UAE Dirham', buyPkr: 75.8, sellPkr: 76.2, changePct: 0.01, isFeatured: true },
+                          { code: 'GBP', name: 'British Pound', buyPkr: 353.2, sellPkr: 355.4, changePct: 0.12, isFeatured: true },
+                          { code: 'EUR', name: 'Euro', buyPkr: 293.0, sellPkr: 294.8, changePct: -0.05, isFeatured: true },
+                          { code: 'CAD', name: 'Canadian Dollar', buyPkr: 195.4, sellPkr: 196.9, changePct: 0.03, isFeatured: true },
+                        ]).map((fx) => (
+                          <button
+                            key={fx.code}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => openMarketsSection('FOREX')}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-slate-50 flex items-center justify-between gap-2"
+                          >
+                            <span className="font-medium text-slate-800">
+                              {fx.code === 'USD' ? 'Dollar rate (USD)' : `${fx.code} · ${fx.name}`}
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900">
+                              Rs {fx.sellPkr.toFixed(2)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="pt-1 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openMarketsSection('FOREX')}
+                          className="flex-1 px-2.5 py-2 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg text-center"
+                        >
+                          More Currencies (+12)
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="markets-menu-FOREX"
+                          onClick={() => openMarketsSection('FOREX')}
+                          className="flex-1 px-2.5 py-2 text-[11px] font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg text-center inline-flex items-center justify-center gap-1"
+                        >
+                          <BadgeDollarSign className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>PKR Converter</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 6. Tools Two-Pane Flyout */}
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="nav-tab-tools"
+                aria-haspopup="menu"
+                aria-expanded={toolsMenuOpen}
+                onClick={() => {
+                  setToolsMenuOpen((prev) => !prev);
+                  setPortfolioMenuOpen(false);
+                  setMarketsMenuOpen(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'tools'
+                    ? 'border-emerald-800 text-emerald-900 bg-emerald-50/50 rounded-t-lg'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-lg'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                <span>Tools</span>
+                {dividendsBadgeCount > 0 && (
+                  <span className="ml-0.5 text-[11px] font-mono tabular-nums font-semibold text-amber-800 bg-amber-100 px-1.5 py-0.2 rounded">
+                    {dividendsBadgeCount}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {toolsMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="tools-flyout-menu"
+                  className="fixed md:absolute left-3 right-3 md:left-auto md:right-0 top-24 md:top-full mt-1.5 md:w-[600px] max-w-[calc(100vw-1.5rem)] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden z-50 max-h-[82vh] overflow-y-auto"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-12">
+                    {/* Left Category Rail */}
+                    <div className="sm:col-span-4 bg-slate-50 border-b sm:border-b-0 sm:border-r border-slate-200 p-3 space-y-1">
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Tools
+                      </div>
+                      {(
+                        [
+                          { id: 'GENERAL', label: 'General', icon: Wrench },
+                          { id: 'STOCKS', label: 'Stocks', icon: TrendingUp },
+                          { id: 'FOREX', label: 'Forex', icon: Globe2 },
+                          { id: 'CRYPTO', label: 'Crypto', icon: Coins, tag: 'New' },
+                          { id: 'ECONOMY', label: 'Economy', icon: Landmark },
+                        ] as const
+                      ).map((cat) => {
+                        const Icon = cat.icon;
+                        const activeCat = toolsFlyoutCategory === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            data-testid={`tools-flyout-cat-${cat.id}`}
+                            onClick={() => setToolsFlyoutCategory(cat.id)}
+                            className={`w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                              activeCat
+                                ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
+                                : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Icon className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                              <span>{cat.label}</span>
+                              {'tag' in cat && cat.tag && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                                  {cat.tag}
+                                </span>
+                              )}
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Right Active Links Pane */}
+                    <div className="sm:col-span-8 p-4 space-y-3">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        {TOOLS_FLYOUT_SECTIONS[toolsFlyoutCategory].heading}
+                      </div>
+
+                      <div className="space-y-3">
+                        {TOOLS_FLYOUT_SECTIONS[toolsFlyoutCategory].groups.map((grp, gIdx) => (
+                          <div key={gIdx} className="space-y-1">
+                            {grp.groupTitle && (
+                              <div className="pt-2 border-t border-slate-100 text-[11px] font-semibold text-slate-400">
+                                {grp.groupTitle}
+                              </div>
+                            )}
+                            {grp.links.map((lnk) => (
+                              <button
+                                key={lnk.toolId + lnk.label}
+                                type="button"
+                                role="menuitem"
+                                data-testid={`tools-flyout-link-${lnk.toolId}`}
+                                onClick={() => openToolCalculator(lnk.toolId)}
+                                className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-emerald-50 transition-colors"
+                              >
+                                <div className="text-xs font-semibold text-slate-900">
+                                  {lnk.label}
+                                </div>
+                                {lnk.subtitle && (
+                                  <div className="text-[11px] text-slate-500">{lnk.subtitle}</div>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="tools-flyout-all-board"
+                          onClick={() => openToolCalculator('salary_tax')}
+                          className="px-3 py-1.5 text-[11px] font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg"
+                        >
+                          All Calculators Board
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="tools-flyout-dividends"
+                          onClick={() => {
+                            setActiveTab('tools');
+                            setToolsSubTab('dividends');
+                            setToolsMenuOpen(false);
+                          }}
+                          className="px-3 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1"
+                        >
+                          <Bell className="w-3 h-3" aria-hidden="true" />
+                          <span>Dividends &amp; Alerts ({dividendsBadgeCount})</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </nav>
 
-          <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums shrink-0 whitespace-nowrap">
+          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums shrink-0 whitespace-nowrap">
             <span>
               KMI-30{' '}
               <strong className="text-slate-800">
@@ -1247,7 +1958,7 @@ function AppShell() {
             </span>
             <span>·</span>
             <span>
-              {summary.distinctStockCount}S · {activeFunds.length}F
+              {mufapNavs.length} MUFAP · {summary.distinctStockCount}S
             </span>
           </div>
         </div>
@@ -1279,14 +1990,14 @@ function AppShell() {
           </div>
         )}
 
-        {user && !cloudLoading && holdings.length === 0 && funds.length === 0 && (
+        {user && !cloudLoading && holdings.length === 0 && funds.length === 0 && personalAssets.length === 0 && (
           <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
                 Google Cloud Sync Active ({user.email})
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                Your Firestore workspace for this Google account is empty. Import your local browser portfolios, upload a snapshot, or load a starter template.
+                Your Firestore workspace for this Google account is empty. Import your local browser portfolios, upload a snapshot/PDF/Excel statement, or load a starter template.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1304,7 +2015,7 @@ function AppShell() {
                 onClick={() => setSnapModalOpen(true)}
                 className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
               >
-                Upload Snapshot
+                Import Snap / PDF / Excel
               </button>
               <button
                 type="button"
@@ -1322,6 +2033,14 @@ function AppShell() {
             portfolioName={activePortfolio?.name ?? 'Main Long-Term Portfolio'}
             activePortfolioId={currentPortfolioId}
             portfolioMetrics={portfolioMetrics}
+            allPortfolios={portfolios}
+            allHoldings={holdings}
+            allFunds={funds}
+            personalAssets={personalAssets}
+            goldTola24kPkr={goldTola24kPkr}
+            silverTolaPkr={silverTolaPkr}
+            loans={loans}
+            wealthSettings={wealthSettings}
             realizedPnl={realizedPnl}
             pendingDividendCount={pendingDividendCount}
             summary={summary}
@@ -1334,26 +2053,154 @@ function AppShell() {
             kse100IndexPoints={marketStatus.kse100IndexPoints}
             indices={marketStatus.indices ?? DEFAULT_PSX_INDICES}
             onSelectPortfolio={(id) => setActivePortfolioId(id)}
-            onNavigateTab={(t) => setActiveTab(t)}
+            onNavigateTab={handleNavigateTarget}
             onOpenSnapModal={() => setSnapModalOpen(true)}
             onOpenPortfolioManager={() => setPortfolioManagerOpen(true)}
           />
         )}
 
-        {activeTab === 'holdings' && (
-          <HoldingsView
-            portfolioName={activePortfolio?.name ?? 'Main Long-Term Portfolio'}
-            holdings={activeHoldings}
-            trades={activeTrades}
-            kmi30Universe={kmi30Universe}
-            universeMap={universeMap}
-            onLookupPsxSymbol={lookupPsxSymbol}
-            onExecuteTrade={handleExecuteStockTrade}
-            onUpdateHolding={handleUpdateHolding}
-            onDeleteHolding={handleDeleteHolding}
-            onDeleteTrade={handleDeleteTrade}
-            onOpenSnapModal={() => setSnapModalOpen(true)}
-          />
+        {/* Grouped Workspace 1: Portfolio & Wealth (Holdings | Mutual & VPS Funds | Gold, Cash & Assets | Emergency & Loans) */}
+        {activeTab === 'portfolio' && (
+          <div className="space-y-5">
+            <div
+              data-testid="portfolio-subnav"
+              className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="inline-flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    {
+                      id: 'holdings',
+                      label: `PSX Holdings (${activeHoldings.length})`,
+                      icon: Wallet,
+                    },
+                    {
+                      id: 'funds',
+                      label: `Mutual Funds & VPS (${activeFunds.length})`,
+                      icon: Landmark,
+                    },
+                    {
+                      id: 'assets',
+                      label: `Gold, Cash & Other Assets (${personalAssets.length})`,
+                      icon: Coins,
+                    },
+                    {
+                      id: 'wealth_loans',
+                      label: 'Emergency Reserve & Loans',
+                      icon: Calculator,
+                    },
+                  ] as const
+                ).map((sub) => {
+                  const Icon = sub.icon;
+                  const active = portfolioSubTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      data-testid={`portfolio-subtab-${sub.id}`}
+                      onClick={() => setPortfolioSubTab(sub.id)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors ${
+                        active
+                          ? 'bg-emerald-800 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{sub.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label htmlFor="portfolio-subnav-select" className="text-xs text-slate-500 hidden sm:inline">
+                  Account:
+                </label>
+                <select
+                  id="portfolio-subnav-select"
+                  data-testid="portfolio-subnav-select"
+                  aria-label="Switch Active Portfolio"
+                  value={currentPortfolioId}
+                  onChange={(e) => setActivePortfolioId(e.target.value)}
+                  className="h-8 px-2.5 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg max-w-[230px]"
+                >
+                  {portfolioMetrics.map((m) => (
+                    <option key={m.portfolio.id} value={m.portfolio.id}>
+                      {m.portfolio.name} ({formatPkr(m.totalValueWithCash)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {portfolioSubTab === 'holdings' && (
+              <HoldingsView
+                portfolioName={activePortfolio?.name ?? 'Main Long-Term Portfolio'}
+                holdings={activeHoldings}
+                trades={activeTrades}
+                kmi30Universe={kmi30Universe}
+                universeMap={universeMap}
+                onLookupPsxSymbol={lookupPsxSymbol}
+                onExecuteTrade={handleExecuteStockTrade}
+                onUpdateHolding={handleUpdateHolding}
+                onDeleteHolding={handleDeleteHolding}
+                onDeleteTrade={handleDeleteTrade}
+                onOpenSnapModal={() => setSnapModalOpen(true)}
+              />
+            )}
+
+            {portfolioSubTab === 'funds' && (
+              <FundsRetirementView
+                funds={activeFunds}
+                mufapNavs={mufapNavs}
+                mufapSource={marketStatus.mufapSource}
+                lastSyncedAt={marketStatus.lastSyncedAt}
+                syncing={syncingMarket}
+                holdings={activeHoldings}
+                universeMap={universeMap}
+                onSyncMufap={async () => {
+                  manualNavOverrideIdsRef.current.clear();
+                  await syncMarketData(true);
+                  showToast('Synced live MUFAP NAVs and auto-revalued mutual & pension accounts.');
+                }}
+                onAddFund={handleAddFund}
+                onUpdateFund={handleUpdateFund}
+                onDeleteFund={handleDeleteFund}
+                onOpenSnapModal={() => setSnapModalOpen(true)}
+              />
+            )}
+
+            {portfolioSubTab === 'assets' && (
+              <PersonalAssetsView
+                ownerId={user?.uid ?? 'demo'}
+                assets={personalAssets}
+                goldTola24kPkr={goldTola24kPkr}
+                silverTolaPkr={silverTolaPkr}
+                onUpsertAsset={handleUpsertAsset}
+                onDeleteAsset={handleDeleteAsset}
+                onOpenImportModal={() => setSnapModalOpen(true)}
+              />
+            )}
+
+            {portfolioSubTab === 'wealth_loans' && (
+              <WealthCalculatorsView
+                mode="NET_WORTH_LOANS"
+                ownerId={user?.uid ?? 'demo'}
+                allPortfolios={portfolios}
+                allHoldings={holdings}
+                allFunds={funds}
+                personalAssets={personalAssets}
+                goldTola24kPkr={goldTola24kPkr}
+                silverTolaPkr={silverTolaPkr}
+                universeMap={universeMap}
+                loans={loans}
+                wealthSettings={wealthSettings}
+                onUpsertLoan={handleUpsertLoan}
+                onDeleteLoan={handleDeleteLoan}
+                onSaveWealthSettings={handleSaveWealthSettings}
+              />
+            )}
+          </div>
         )}
 
         {activeTab === 'screener' && (
@@ -1384,76 +2231,143 @@ function AppShell() {
             kmi30Universe={kmi30Universe}
             universeMap={universeMap}
             maxStockCap={maxStockCap}
-            onApplyRebalance={handleApplyRebalance}
-            onQuickAddStock={async (stock, qty, cost) => {
-              await handleExecuteStockTrade({
-                symbol: stock.symbol,
-                side: 'BUY',
-                shares: qty,
-                price: cost,
-                shariahCategory: stock.shariahCategory,
-                tradeDate: new Date().toISOString().slice(0, 10),
-                note: 'Diversification Buy',
-              });
+          />
+        )}
+
+        {activeTab === 'markets' && (
+          <MarketsHubView
+            stocks={kmi30Universe}
+            indices={marketStatus.indices ?? DEFAULT_PSX_INDICES}
+            agmNotices={agmNotices}
+            marketOverview={marketOverview}
+            initialSection={preferredMarketsSection}
+            onSelectStockSymbol={(sym) => {
+              setActiveTab('screener');
+              showToast(`Opened PSX Screener — search "${sym}" to view full financial ratios.`);
             }}
-            onAddCashToFreeCash={handleAddCashToFreeCash}
           />
         )}
 
-        {activeTab === 'funds' && (
-          <FundsRetirementView
-            funds={activeFunds}
-            mufapNavs={mufapNavs}
-            mufapSource={marketStatus.mufapSource}
-            lastSyncedAt={marketStatus.lastSyncedAt}
-            syncing={syncingMarket}
-            holdings={activeHoldings}
-            universeMap={universeMap}
-            onSyncMufap={async () => {
-              manualNavOverrideIdsRef.current.clear();
-              await syncMarketData(true);
-              showToast('Synced live MUFAP NAVs and auto-revalued mutual & pension accounts.');
-            }}
-            onAddFund={handleAddFund}
-            onUpdateFund={handleUpdateFund}
-            onDeleteFund={handleDeleteFund}
-            onOpenSnapModal={() => setSnapModalOpen(true)}
-          />
-        )}
+        {/* Grouped Workspace 2: Tools (All Calculators Board | Dividends & Alerts | FIRE & Salary Planners) */}
+        {activeTab === 'tools' && (
+          <div className="space-y-5">
+            <div
+              data-testid="tools-subnav"
+              className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="inline-flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="tools-subtab-calculators"
+                  onClick={() => setToolsSubTab('calculators')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors ${
+                    toolsSubTab === 'calculators'
+                      ? 'bg-emerald-800 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Calculator className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>All Calculators Board</span>
+                </button>
 
-        {activeTab === 'dividends' && (
-          <DividendsAlertsView
-            dividends={activeDividends}
-            evaluatedAlerts={evaluatedAlerts}
-            holdings={activeHoldings}
-            kmi30Universe={kmi30Universe}
-            taxFilerStatus={taxFilerStatus}
-            onChangeFilerStatus={handleChangeFilerStatus}
-            onAddDividend={handleAddDividend}
-            onMarkDividendReceived={handleMarkDividendReceived}
-            onConfirmDividend={handleConfirmDividend}
-            onDismissPendingDividend={handleDismissPendingDividend}
-            onConfirmAllPendingDividends={handleConfirmAllPendingDividends}
-            onDeleteDividend={handleDeleteDividend}
-            onAddAlert={handleAddAlert}
-            onToggleAlert={handleToggleAlert}
-            onDeleteAlert={handleDeleteAlert}
-          />
-        )}
+                <button
+                  type="button"
+                  data-testid="tools-subtab-dividends"
+                  onClick={() => setToolsSubTab('dividends')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors ${
+                    toolsSubTab === 'dividends'
+                      ? 'bg-emerald-800 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dividends &amp; Price Alerts</span>
+                  {dividendsBadgeCount > 0 && (
+                    <span
+                      className={`ml-0.5 text-[11px] font-mono tabular-nums font-semibold px-1.5 rounded ${
+                        toolsSubTab === 'dividends'
+                          ? 'bg-white text-emerald-900'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {dividendsBadgeCount}
+                    </span>
+                  )}
+                </button>
 
-        {activeTab === 'wealth' && (
-          <WealthCalculatorsView
-            ownerId={user?.uid ?? 'demo'}
-            allPortfolios={portfolios}
-            allHoldings={holdings}
-            allFunds={funds}
-            universeMap={universeMap}
-            loans={loans}
-            wealthSettings={wealthSettings}
-            onUpsertLoan={handleUpsertLoan}
-            onDeleteLoan={handleDeleteLoan}
-            onSaveWealthSettings={handleSaveWealthSettings}
-          />
+                <button
+                  type="button"
+                  data-testid="tools-subtab-planners"
+                  onClick={() => setToolsSubTab('planners')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors ${
+                    toolsSubTab === 'planners'
+                      ? 'bg-emerald-800 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>FIRE &amp; Salary Planners</span>
+                </button>
+              </div>
+            </div>
+
+            {toolsSubTab === 'calculators' && (
+              <ToolsHubView
+                initialToolId={preferredToolId}
+                taxFilerStatus={taxFilerStatus}
+                stocks={kmi30Universe}
+                universeMap={universeMap}
+                allHoldings={holdings}
+                allFunds={funds}
+                allPortfolios={portfolios}
+                personalAssets={personalAssets}
+                loans={loans}
+                wealthSettings={wealthSettings}
+                marketOverview={marketOverview}
+              />
+            )}
+
+            {toolsSubTab === 'dividends' && (
+              <DividendsAlertsView
+                dividends={activeDividends}
+                evaluatedAlerts={evaluatedAlerts}
+                holdings={activeHoldings}
+                kmi30Universe={kmi30Universe}
+                agmNotices={agmNotices}
+                taxFilerStatus={taxFilerStatus}
+                onChangeFilerStatus={handleChangeFilerStatus}
+                onAddDividend={handleAddDividend}
+                onMarkDividendReceived={handleMarkDividendReceived}
+                onConfirmDividend={handleConfirmDividend}
+                onDismissPendingDividend={handleDismissPendingDividend}
+                onConfirmAllPendingDividends={handleConfirmAllPendingDividends}
+                onDeleteDividend={handleDeleteDividend}
+                onAddAlert={handleAddAlert}
+                onToggleAlert={handleToggleAlert}
+                onDeleteAlert={handleDeleteAlert}
+              />
+            )}
+
+            {toolsSubTab === 'planners' && (
+              <WealthCalculatorsView
+                mode="CALCULATORS"
+                initialCalcTab={preferredCalcTab}
+                ownerId={user?.uid ?? 'demo'}
+                allPortfolios={portfolios}
+                allHoldings={holdings}
+                allFunds={funds}
+                personalAssets={personalAssets}
+                goldTola24kPkr={goldTola24kPkr}
+                silverTolaPkr={silverTolaPkr}
+                universeMap={universeMap}
+                loans={loans}
+                wealthSettings={wealthSettings}
+                onUpsertLoan={handleUpsertLoan}
+                onDeleteLoan={handleDeleteLoan}
+                onSaveWealthSettings={handleSaveWealthSettings}
+              />
+            )}
+          </div>
         )}
       </main>
 
@@ -1475,6 +2389,42 @@ function AppShell() {
         onCreatePortfolio={handleCreatePortfolio}
         onRenamePortfolio={handleRenamePortfolio}
         onDeletePortfolio={handleDeletePortfolio}
+      />
+
+      <LinkAccountModal
+        isOpen={linkAccountOpen}
+        onClose={() => setLinkAccountOpen(false)}
+        user={user}
+        syncingCloud={syncingCloud}
+        syncingMarket={syncingMarket}
+        portfolioMetrics={portfolioMetrics}
+        mufapFundCount={mufapNavs.length}
+        psxSymbolCount={kmi30Universe.length}
+        onGoogleSignInOrSwitch={async () => {
+          setAuthError(null);
+          try {
+            await signInWithGoogle();
+            setLinkAccountOpen(false);
+          } catch (err) {
+            setAuthError(err instanceof Error ? err.message : 'Google sign-in cancelled.');
+          }
+        }}
+        onGoogleSignOut={async () => {
+          await signOutUser();
+          setLinkAccountOpen(false);
+        }}
+        onSyncLocalToCloud={handleSyncLocalToGoogleCloud}
+        onOpenPortfolioManager={() => setPortfolioManagerOpen(true)}
+        onOpenSnapImport={() => setSnapModalOpen(true)}
+        onNavigateToFunds={() => {
+          setActiveTab('portfolio');
+          setPortfolioSubTab('funds');
+        }}
+        onNavigateToLoans={() => {
+          setActiveTab('portfolio');
+          setPortfolioSubTab('wealth_loans');
+        }}
+        onSyncMarketNow={() => syncMarketData(true)}
       />
     </div>
   );

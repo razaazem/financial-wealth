@@ -1,8 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-  Check,
   Coins,
-  Plus,
   Scale,
   ShieldAlert,
   ShieldCheck,
@@ -14,11 +12,9 @@ import type {
   FundAccount,
   Kmi30Stock,
   PsxHolding,
-  RebalanceRow,
   RebalanceStrategy,
 } from '../types/portfolio';
 import {
-  canAddNewStock,
   computeCapitalDeploymentPlan,
   formatPkr,
   isShariahCompliantStock,
@@ -34,9 +30,6 @@ interface RebalanceViewProps {
   kmi30Universe: Kmi30Stock[];
   universeMap: Record<string, Kmi30Stock>;
   maxStockCap: number;
-  onApplyRebalance: (rows: RebalanceRow[]) => Promise<void>;
-  onQuickAddStock: (stock: Kmi30Stock, shares: number, avgCost: number) => Promise<void>;
-  onAddCashToFreeCash?: (addPkr: number) => Promise<void>;
 }
 
 const STRATEGY_META: { id: RebalanceStrategy; label: string; description: string }[] = [
@@ -92,9 +85,6 @@ export function RebalanceView({
   kmi30Universe,
   universeMap,
   maxStockCap,
-  onApplyRebalance,
-  onQuickAddStock,
-  onAddCashToFreeCash,
 }: RebalanceViewProps) {
   const [strategy, setStrategy] = useState<RebalanceStrategy>('PSX_INDEX_WEIGHT');
   const [newMoneyInput, setNewMoneyInput] = useState('200000');
@@ -106,8 +96,6 @@ export function RebalanceView({
     const equal = holdings.length > 0 ? Number((100 / holdings.length).toFixed(1)) : 0;
     return Object.fromEntries(holdings.map((h) => [h.symbol, equal]));
   });
-  const [applying, setApplying] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const newMoneyPkr = Math.max(0, Number(newMoneyInput) || 0);
 
@@ -195,13 +183,11 @@ export function RebalanceView({
   }, [kmi30Universe, plan.rows]);
 
   const activeStrategyInfo = STRATEGY_META.find((s) => s.id === strategy) ?? STRATEGY_META[0];
-  const hasTrades = plan.rows.some((r) => r.deltaShares !== 0);
   const customTotalPct = holdings.reduce((s, h) => s + (Number(customWeights[h.symbol]) || 0), 0);
   const totalIdealTargetSum = plan.rows.reduce((s, r) => s + r.idealTargetValue, 0);
   const totalActualAfterSum = plan.rows.reduce((s, r) => s + r.targetValue, 0);
 
   function handleSelectStrategy(next: RebalanceStrategy) {
-    setStatusMsg(null);
     if (next === 'CUSTOM') {
       const seed: Record<string, number> = {};
       for (const r of plan.rows) {
@@ -210,50 +196,6 @@ export function RebalanceView({
       setCustomWeights((prev) => ({ ...seed, ...prev }));
     }
     setStrategy(next);
-  }
-
-  async function handleApplyAll() {
-    if (!hasTrades) return;
-    setApplying(true);
-    setStatusMsg(null);
-    try {
-      await onApplyRebalance(plan.rows);
-      if (onAddCashToFreeCash && deploymentPlan.totalCashReserveAddPkr > 0) {
-        await onAddCashToFreeCash(deploymentPlan.totalCashReserveAddPkr);
-      }
-      setNewMoneyInput('0');
-      setStatusMsg('Applied exact rebalance trades to your PSX holdings.');
-    } finally {
-      setApplying(false);
-    }
-  }
-
-  async function handleApplySingleRow(row: RebalanceRow) {
-    if (row.deltaShares === 0) return;
-    setApplying(true);
-    setStatusMsg(null);
-    try {
-      await onApplyRebalance([row]);
-      setStatusMsg(
-        `Applied ${row.action === 'BUY' ? '+' : ''}${row.deltaShares} shares of ${row.symbol} (${formatPkr(row.deltaPkr)}).`,
-      );
-    } finally {
-      setApplying(false);
-    }
-  }
-
-  async function handleAddCandidate(stock: Kmi30Stock) {
-    setStatusMsg(null);
-    const check = canAddNewStock(holdings, stock.symbol, maxStockCap);
-    if (!check.allowed) {
-      setStatusMsg(check.reason);
-      return;
-    }
-    const qty = Math.max(25, Math.round(75000 / Math.max(1, stock.price)));
-    await onQuickAddStock(stock, qty, stock.price);
-    setStatusMsg(
-      `Added ${qty} shares of ${stock.symbol} (${stock.shariahCategory}) for sector diversification.`,
-    );
   }
 
   return (
@@ -266,7 +208,7 @@ export function RebalanceView({
               Smart New Money, Emergency Fund &amp; Cash Allocator
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enter new cash you want to deploy in <strong>{portfolioName}</strong> — we analyze your liquid PQFT reserve, free cash cushion, and underweight PSX stocks.
+              Enter new cash you plan to invest in <strong>{portfolioName}</strong> — we suggest how much goes to your liquid emergency funds, free cash cushion, and underweight PSX stocks without changing your current shares.
             </p>
           </div>
 
@@ -360,7 +302,7 @@ export function RebalanceView({
               className="w-full accent-emerald-800"
             />
             <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-              Target: {formatPkr(deploymentPlan.recommendedEmergencyTargetPkr)} (Current PQFT:{' '}
+              Target: {formatPkr(deploymentPlan.recommendedEmergencyTargetPkr)} (Current Emergency:{' '}
               {formatPkr(deploymentPlan.currentLiquidEmergencyPkr)})
             </div>
           </div>
@@ -411,7 +353,7 @@ export function RebalanceView({
               {formatPkr(deploymentPlan.emergencyFundAddPkr)}
             </div>
             <div className="text-[11px] text-slate-600 font-mono tabular-nums">
-              Liquid PQFT Now: {formatPkr(deploymentPlan.currentLiquidEmergencyPkr)} · Need:{' '}
+              Liquid Emergency Now: {formatPkr(deploymentPlan.currentLiquidEmergencyPkr)} · Need:{' '}
               {formatPkr(deploymentPlan.recommendedEmergencyTargetPkr)}
             </div>
             <p className="text-xs text-slate-700 leading-relaxed">
@@ -465,23 +407,23 @@ export function RebalanceView({
               )}
             </div>
             <div className="text-[11px] text-slate-600 font-mono tabular-nums">
-              {plan.rows.filter((r) => r.deltaShares > 0).length} stocks to buy ·{' '}
+              {plan.rows.filter((r) => r.deltaShares > 0).length} stocks suggested ·{' '}
               {plan.rows.filter((r) => r.deltaShares > 0).reduce((s, r) => s + r.deltaShares, 0)}{' '}
               shares
             </div>
             <p className="text-xs text-slate-700 leading-relaxed">
-              Automatically distributed below into your most underweight KMI-30 / Shariah stocks to close weight drift.
+              Suggested distribution below across your most underweight KMI-30 / Shariah stocks to close weight drift.
             </p>
           </div>
         </div>
       </section>
 
-      {/* Rebalance Strategy Controls */}
+      {/* Rebalance Strategy Controls (Suggestion Only) */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              Weightage Strategy &amp; Rebalance Mode
+              Weightage Strategy &amp; Rebalance Suggestion
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">{activeStrategyInfo.description}</p>
           </div>
@@ -494,19 +436,15 @@ export function RebalanceView({
                 onChange={(e) => setBuyOnly(e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700"
               />
-              <span>Buy-Only (deploy cash without selling)</span>
+              <span>Buy-Only (suggest deploying new cash without selling)</span>
             </label>
 
-            <button
-              type="button"
-              data-testid="apply-rebalance-btn"
-              disabled={!hasTrades || applying || holdings.length === 0}
-              onClick={handleApplyAll}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 disabled:bg-slate-200 disabled:text-slate-500 transition-colors whitespace-nowrap shrink-0"
+            <span
+              data-testid="rebalance-suggestion-badge"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0"
             >
-              <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{applying ? 'Applying...' : 'Apply Rebalance to Portfolio'}</span>
-            </button>
+              Suggestion Only · Portfolio Holdings Unchanged
+            </span>
           </div>
         </div>
 
@@ -542,57 +480,47 @@ export function RebalanceView({
             </span>
           )}
         </div>
-
-        {statusMsg && (
-          <p
-            role="status"
-            className="text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5"
-          >
-            {statusMsg}
-          </p>
-        )}
       </section>
 
-      {/* Accurate Current Value vs Target Investment Sheet */}
+      {/* Suggested Current Value vs Target Investment Sheet (Non-Mutating) */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="w-4 h-4 text-emerald-700" aria-hidden="true" />
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                Exact Rebalance &amp; New Investment Breakdown
+                Suggested Rebalance &amp; New Investment Breakdown
               </h3>
               <p className="text-xs text-slate-500">
-                Side-by-side Current Value, Ideal Target Value (PKR), and exact Shares to Buy or Trim
+                Preview only — your recorded share counts remain unchanged. Shows current value, suggested target value (PKR), and indicative shares if you invest {formatPkr(newMoneyPkr)}.
               </p>
             </div>
           </div>
           <div className="text-xs font-mono tabular-nums text-slate-600">
             Current: <strong className="text-slate-900">{formatPkr(plan.currentEquityTotal)}</strong>{' '}
-            → Target: <strong className="text-emerald-800">{formatPkr(plan.projectedEquityTotal)}</strong>
+            → If Invested: <strong className="text-emerald-800">{formatPkr(plan.projectedEquityTotal)}</strong>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+          <table className="w-full text-left border-collapse text-xs sm:text-sm" data-testid="rebalance-suggestion-table">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <th className="py-3 px-4">Ticker</th>
                 <th className="py-3 px-3 text-right">Price</th>
-                <th className="py-3 px-3 text-right">Current Value</th>
+                <th className="py-3 px-3 text-right">Current Holding</th>
                 <th className="py-3 px-3 text-right">Should Be (Target)</th>
                 <th className="py-3 px-3 text-right">Drift</th>
-                <th className="py-3 px-3">Action</th>
-                <th className="py-3 px-3 text-right">Invest / Trim (PKR)</th>
-                <th className="py-3 px-3 text-right">Shares</th>
-                <th className="py-3 px-4 text-right">Apply</th>
+                <th className="py-3 px-3">Suggestion</th>
+                <th className="py-3 px-3 text-right">Suggested PKR</th>
+                <th className="py-3 px-4 text-right">Suggested Shares</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {plan.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 px-4 text-center text-xs text-slate-500">
-                    Add PSX holdings first to generate an exact weightage rebalance plan.
+                  <td colSpan={8} className="py-8 px-4 text-center text-xs text-slate-500">
+                    Add PSX holdings first to generate an exact weightage rebalance suggestion.
                   </td>
                 </tr>
               ) : (
@@ -680,21 +608,12 @@ export function RebalanceView({
                       {r.deltaPkr >= 0 ? '+' : ''}
                       {formatPkr(r.deltaPkr)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
-                      {r.deltaShares > 0 ? `+${r.deltaShares}` : r.deltaShares}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      {r.deltaShares !== 0 ? (
-                        <button
-                          type="button"
-                          disabled={applying}
-                          onClick={() => handleApplySingleRow(r)}
-                          className="px-2.5 py-1 text-xs font-medium text-emerald-800 border border-emerald-200 bg-emerald-50 rounded hover:bg-emerald-100"
-                        >
-                          Apply
-                        </button>
-                      ) : (
-                        <span className="text-xs text-slate-400">—</span>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
+                      <div>{r.deltaShares > 0 ? `+${r.deltaShares} sh` : r.deltaShares === 0 ? '0 sh' : `${r.deltaShares} sh`}</div>
+                      {r.deltaShares !== 0 && (
+                        <div className="text-[11px] font-normal text-slate-500">
+                          Est. {r.targetShares.toLocaleString()} sh
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -710,7 +629,7 @@ export function RebalanceView({
                   <td className="py-3 px-3 text-right">
                     <div>{formatPkr(totalIdealTargetSum)}</div>
                     <div className="text-[11px] font-normal text-slate-500">
-                      Actual Post: {formatPkr(totalActualAfterSum)}
+                      Suggested Post: {formatPkr(totalActualAfterSum)}
                     </div>
                   </td>
                   <td className="py-3 px-3 text-right">{plan.maxDriftPct.toFixed(1)}% max</td>
@@ -723,10 +642,9 @@ export function RebalanceView({
                       </div>
                     )}
                   </td>
-                  <td className="py-3 px-3 text-right">
+                  <td className="py-3 px-4 text-right">
                     +{plan.rows.filter((r) => r.deltaShares > 0).reduce((s, r) => s + r.deltaShares, 0)} sh
                   </td>
-                  <td className="py-3 px-4" />
                 </tr>
               </tfoot>
             )}
@@ -842,14 +760,9 @@ export function RebalanceView({
                   PSX Wt {item.stock.psxIndexWeightPct.toFixed(1)}% · Target ~
                   {item.suggestedWeightPct.toFixed(0)}%
                 </span>
-                <button
-                  type="button"
-                  onClick={() => handleAddCandidate(item.stock)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 transition-colors whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Add Stock</span>
-                </button>
+                <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-mono font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md whitespace-nowrap">
+                  Suggest ~{Math.max(25, Math.round(75000 / Math.max(1, item.stock.price)))} sh
+                </span>
               </div>
             </div>
           ))}

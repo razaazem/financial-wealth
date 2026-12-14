@@ -14,12 +14,14 @@ import {
   calculateDividendTax,
   calculatePortfolioSummary,
   canAddNewStock,
+  computeAggregateFundsReturnMetrics,
   computeCapitalDeploymentPlan,
   computeConsolidatedPortfolioTotals,
   computeDashboardSunburstData,
   computeDayPnlForHoldings,
   computeFireProjection,
   computeFullNetWorthSummary,
+  computeFundReturnMetrics,
   computeFundTaxYearProjections,
   computeMonthlyDividendSeries,
   computeMutualFundLookThrough,
@@ -35,8 +37,12 @@ import {
   executeStockTrade,
   filterPortfolioRecords,
   generatePortfolioPerformanceSeries,
+  getShariahTop40Stocks,
   isKmi30RulesPassed,
   isShariahCompliantStock,
+  isShariahTop40Symbol,
+  isTakafulOrFlexiPlanName,
+  matchMufapReferenceForAccount,
   parseInvestifyCsv,
   reconcileFundImports,
   revalueFundsWithMufapNavs,
@@ -508,7 +514,7 @@ test('generatePortfolioPerformanceSeries populates multi-index comparison benchm
   );
   assert.equal(perf.length, 12);
   const last = perf[perf.length - 1];
-  for (const code of ['KMI30', 'KSE100', 'KMIALLSHR', 'ALLSHR', 'PSXDIV20'] as const) {
+  for (const code of ['KMI30', 'KSE100', 'KMIALLSHR', 'MZNPETF', 'ALLSHR', 'PSXDIV20'] as const) {
     assert.ok(last.indexValues && Number.isFinite(last.indexValues[code]));
     assert.ok(last.indexReturnsPct && Number.isFinite(last.indexReturnsPct[code]));
   }
@@ -793,6 +799,171 @@ test('suggestDiversificationAdditions strictly excludes conventional banks and P
   assert.equal(symbols.includes('HBL'), false);
   assert.equal(symbols.includes('MCB_CONV'), false);
 });
+
+test('PQFT Mahana Bachat Takaful Flexi Plan-Silver is never overwritten by PQIIF MUFAP NAV', () => {
+  const flexiFund = {
+    id: 'pqft_flexi_silver',
+    ownerId: 'demo',
+    provider: 'PQFT' as const,
+    fundName: 'Mahana Bachat Takaful Flexi Plan-Silver',
+    accountType: 'MUTUAL_FUND' as const,
+    riskProfile: 'LOW_RISK_SHARIAH' as const,
+    units: 448.4511,
+    nav: 891.959,
+    investedAmount: 400000,
+    currentValue: 400000,
+    purchaseDate: '2026-08-01',
+    lastUpdatedSource: 'MANUAL' as const,
+  };
+
+  assert.equal(isTakafulOrFlexiPlanName(flexiFund.fundName), true);
+  assert.equal(matchMufapReferenceForAccount(flexiFund, MUFAP_REFERENCE_FUNDS), undefined);
+
+  const reval = revalueFundsWithMufapNavs([flexiFund], MUFAP_REFERENCE_FUNDS);
+  assert.equal(reval.updatedFunds.length, 0);
+  assert.equal(reval.nextFunds[0].currentValue, 400000);
+  assert.equal(reval.nextFunds[0].nav, 891.959);
+});
+
+test('computeFundReturnMetrics & computeAggregateFundsReturnMetrics report consolidated % and annualized %', () => {
+  // 10% consolidated gain over 182.5 days => ~21% annualized
+  const halfYear = computeFundReturnMetrics(100000, 110000, '2026-06-15', '2026-12-14');
+  assert.equal(halfYear.profitLoss, 10000);
+  assert.equal(halfYear.consolidatedReturnPct, 10);
+  assert.ok(halfYear.annualizedReturnPct > 20 && halfYear.annualizedReturnPct < 22.5);
+
+  const agg = computeAggregateFundsReturnMetrics(
+    [
+      {
+        id: 'f1',
+        ownerId: 'demo',
+        provider: 'PQFT',
+        fundName: 'Low-Risk Income',
+        accountType: 'MUTUAL_FUND',
+        riskProfile: 'LOW_RISK_SHARIAH',
+        units: 100,
+        nav: 1100,
+        investedAmount: 100000,
+        currentValue: 110000,
+        purchaseDate: '2026-06-15',
+        lastUpdatedSource: 'MANUAL',
+      },
+    ],
+    '2026-12-14',
+  );
+  assert.equal(agg.consolidatedReturnPct, 10);
+  assert.ok(agg.annualizedReturnPct > 20);
+});
+
+test('getShariahTop40Stocks strictly returns Shariah-compliant PSX stocks capped at 40', () => {
+  const extraNonShariah = {
+    ...KMI30_UNIVERSE[0],
+    symbol: 'CONV_GIANT',
+    name: 'Conventional Bank Giant',
+    sector: 'Commercial Banks',
+    shariahCategory: 'Commercial Banks',
+    indexMembership: 'PSX_ALL_SHARE' as const,
+    ratios: { ...KMI30_UNIVERSE[0].ratios, marketCapBln: 9999 },
+  };
+  const top40 = getShariahTop40Stocks([...KMI30_UNIVERSE, extraNonShariah]);
+  assert.ok(top40.length <= 40 && top40.length > 0);
+  assert.equal(isShariahTop40Symbol('MEBL', [...KMI30_UNIVERSE, extraNonShariah]), true);
+  assert.equal(isShariahTop40Symbol('CONV_GIANT', [...KMI30_UNIVERSE, extraNonShariah]), false);
+});
+
+test('Pak-Qatar Family Takaful auto-syncs with MUFAP while Flexi/Bachat plans stay protected unless linked', () => {
+  const pqftAccount = {
+    id: 'pqft_live',
+    ownerId: 'demo',
+    provider: 'PQFT' as const,
+    fundName: 'Pak-Qatar Family Takaful',
+    accountType: 'MUTUAL_FUND' as const,
+    riskProfile: 'LOW_RISK_SHARIAH' as const,
+    units: 4042.1,
+    nav: 100.0,
+    investedAmount: 400000,
+    currentValue: 404210,
+    purchaseDate: '2026-01-01',
+    lastUpdatedSource: 'MANUAL' as const,
+  };
+
+  assert.equal(isTakafulOrFlexiPlanName(pqftAccount.fundName), false);
+  const matched = matchMufapReferenceForAccount(pqftAccount, MUFAP_REFERENCE_FUNDS);
+  assert.ok(matched, 'Should match a Pak-Qatar MUFAP fund automatically');
+
+  const reval = revalueFundsWithMufapNavs([pqftAccount], MUFAP_REFERENCE_FUNDS);
+  assert.equal(reval.updatedFunds.length, 1);
+  assert.equal(reval.nextFunds[0].lastUpdatedSource, 'MUFAP_SYNC');
+  assert.ok(reval.nextFunds[0].nav > 100);
+});
+
+test('computeFullNetWorthSummary includes Gold, Bank Cash, National Savings & Real Estate personal assets', () => {
+  const net = computeFullNetWorthSummary({
+    allHoldings: DEMO_HOLDINGS,
+    allFunds: DEMO_FUNDS,
+    allPortfolios: [
+      { id: 'default', ownerId: 'demo', name: 'Main', description: '', freeCash: 50000, createdAt: '2026-01-01' },
+    ],
+    universeMap: KMI30_MAP,
+    loans: [],
+    wealthSettings: {
+      id: 'default',
+      ownerId: 'demo',
+      emergencyFundManual: 0,
+      emergencyTargetMonths: 6,
+      retirementFundManual: 0,
+      monthlySalary: 300000,
+      monthlyExpenses: 150000,
+      extraMonthlyInvestment: 50000,
+      currentAge: 32,
+      retirementAge: 58,
+      expectedAnnualReturnPct: 18,
+      inflationPct: 9,
+      safeWithdrawalPct: 4,
+    },
+    goldTola24kPkr: 290000,
+    personalAssets: [
+      {
+        id: 'pa_gold',
+        ownerId: 'demo',
+        category: 'GOLD_SILVER',
+        name: '24K Gold Biscuits',
+        quantity: 2,
+        unitLabel: 'Tola',
+        unitPricePkr: 280000,
+        currentValue: 560000,
+        investedAmount: 500000,
+        institutionOrLocation: 'Home Locker',
+        purchaseDate: '2025-05-01',
+        autoSyncMarket: true,
+        note: '',
+      },
+      {
+        id: 'pa_bank',
+        ownerId: 'demo',
+        category: 'BANK_CASH',
+        name: 'Meezan Savings Account',
+        quantity: 1,
+        unitLabel: 'PKR',
+        unitPricePkr: 350000,
+        currentValue: 350000,
+        investedAmount: 350000,
+        institutionOrLocation: 'Meezan Bank',
+        purchaseDate: '2026-01-01',
+        autoSyncMarket: false,
+        note: '',
+      },
+    ],
+  });
+
+  // 2 tolas * 290,000 live rate = 580,000 + 350,000 bank = 930,000
+  assert.equal(net.goldSilverTotal, 580000);
+  assert.equal(net.bankCashTotal, 350000);
+  assert.equal(net.personalAssetsTotal, 930000);
+  assert.ok(net.netWorth > 2500000);
+});
+
+
 
 
 

@@ -197,6 +197,14 @@
           "type": "string",
           "enum": ["MANUAL", "SNAP_UPLOAD", "MUFAP_SYNC"]
         },
+        "mufapFundCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "manualNavLocked": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -552,6 +560,45 @@
         "monthlySalary", "monthlyExpenses", "extraMonthlyInvestment", "currentAge", "retirementAge",
         "expectedAnnualReturnPct", "inflationPct", "safeWithdrawalPct", "createdAt", "updatedAt"
       ]
+    },
+    "PersonalAsset": {
+      "title": "PersonalAsset",
+      "description": "Personal non-stock holdings including Gold/Silver, Bank Cash, National Savings, Prize Bonds, Real Estate, and Other Assets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "GOLD_SILVER",
+            "BANK_CASH",
+            "NATIONAL_SAVINGS",
+            "PRIZE_BONDS",
+            "REAL_ESTATE",
+            "CRYPTO_FOREX",
+            "VEHICLES_BUSINESS",
+            "OTHER_ASSET"
+          ]
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "number" },
+        "unitLabel": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitPricePkr": { "type": "number" },
+        "currentValue": { "type": "number" },
+        "investedAmount": { "type": "number" },
+        "institutionOrLocation": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "purchaseDate": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "autoSyncMarket": { "type": "boolean" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "category", "name", "quantity", "unitLabel", "unitPricePkr",
+        "currentValue", "investedAmount", "institutionOrLocation", "purchaseDate", "note",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -590,6 +637,10 @@
     "/users/{userId}/wealthSettings/{settingId}": {
       "schema": { "$ref": "#/entities/WealthSettings" },
       "description": "User salary, expenses, emergency fund reserve, and FIRE/retirement settings."
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/PersonalAsset" },
+      "description": "User Gold/Silver, Bank Cash, National Savings, Prize Bonds, Real Estate, and Custom Assets."
     }
   }
 }

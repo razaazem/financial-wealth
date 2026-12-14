@@ -16,6 +16,7 @@ import type {
 } from '../types/portfolio';
 import { formatPkr } from '../utils/portfolioMath';
 import { SHARIAH_CATEGORIES } from '../data/kmi30Universe';
+import { StockSparklineSvg } from './PortfolioCharts';
 
 export interface StockTradeSubmitPayload {
   symbol: string;
@@ -391,7 +392,7 @@ export function HoldingsView({
               Purchase & Sell PSX Stock — {portfolioName} ({distinctCount} Distinct Stocks)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Buy shares to open or average down/up, sell shares partially or in full to realize P&L, or import from Investify.pk
+              Buy shares to open or average down/up, sell shares partially or in full to realize P&L, or import from snapshot / CSV
             </p>
           </div>
 
@@ -431,7 +432,7 @@ export function HoldingsView({
               className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Import Investify.pk Snap / CSV</span>
+              <span>Import Snap / CSV</span>
             </button>
           </div>
         </div>
@@ -984,14 +985,14 @@ export function HoldingsView({
         {holdings.length === 0 ? (
           <div className="p-10 text-center space-y-3">
             <p className="text-sm text-slate-600">
-              Your PSX equity ledger in &ldquo;{portfolioName}&rdquo; is empty. Purchase PSX stocks above or upload an Investify.pk screenshot.
+              Your PSX equity ledger in &ldquo;{portfolioName}&rdquo; is empty. Purchase PSX stocks above or upload a portfolio screenshot.
             </p>
             <button
               type="button"
               onClick={onOpenSnapModal}
               className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900"
             >
-              Upload Investify Snapshot
+              Upload Portfolio Snapshot
             </button>
           </div>
         ) : (
@@ -1121,6 +1122,113 @@ export function HoldingsView({
           </div>
         )}
       </section>
+
+      {/* Equity Valuation & Fundamental Analytics Matrix (Moved from Dashboard for clean charts-only overview) */}
+      {holdings.length > 0 && (
+        <section
+          data-testid="spreadsheet-analytics-table"
+          aria-label="Equity Valuation Matrix"
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Equity Valuation &amp; Fundamental Analytics Matrix — {portfolioName}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Live DPS PSX quotes, 1Y trend sparklines, capital gain, P/E, EPS, Earnings Yield %, and Market Cap
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-3">Ticker</th>
+                  <th className="py-2.5 px-3">Company</th>
+                  <th className="py-2.5 px-3 text-right">Price</th>
+                  <th className="py-2.5 px-3 text-right">Shares</th>
+                  <th className="py-2.5 px-3 text-right">Avg Cost</th>
+                  <th className="py-2.5 px-3 text-center">1 Year</th>
+                  <th className="py-2.5 px-3 text-right">Current Value</th>
+                  <th className="py-2.5 px-3 text-right">Capital Gain</th>
+                  <th className="py-2.5 px-3 text-right">% Gain</th>
+                  <th className="py-2.5 px-3 text-right">P/E</th>
+                  <th className="py-2.5 px-3 text-right">EPS</th>
+                  <th className="py-2.5 px-3 text-right">Earn Yield</th>
+                  <th className="py-2.5 px-3 text-right">MCap (B)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredAndSortedHoldings.map(({ holding: h, quote, livePrice, marketValue, pnl, pnlPct }) => {
+                  const pe = quote?.ratios.peRatio ?? 0;
+                  const eps = quote?.ratios.eps ?? 0;
+                  const earningsYieldPct = pe > 0 ? 100 / pe : 0;
+                  const marketCapBln = quote?.ratios.marketCapBln ?? 0;
+                  return (
+                    <tr key={`matrix-${h.id}`} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                        {h.symbol}
+                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-600 truncate max-w-[160px]">
+                        {quote?.name || h.name}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                        {livePrice.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">
+                        {h.shares.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                        {h.avgCost.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <StockSparklineSvg
+                          symbol={h.symbol}
+                          oneYearChangePct={quote?.oneYearChangePct ?? pnlPct}
+                          changePct={quote?.changePct ?? 0}
+                        />
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                        {formatPkr(marketValue)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono tabular-nums font-medium ${
+                          pnl >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {pnl >= 0 ? '+' : ''}
+                        {formatPkr(pnl)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                          pnlPct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {pnlPct >= 0 ? '+' : ''}
+                        {pnlPct.toFixed(1)}%
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {pe > 0 ? `${pe.toFixed(1)}x` : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {eps > 0 ? eps.toFixed(2) : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-800">
+                        {earningsYieldPct > 0 ? `${earningsYieldPct.toFixed(1)}%` : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                        {marketCapBln > 0 ? marketCapBln.toFixed(1) : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Purchase & Sale Trade History */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">

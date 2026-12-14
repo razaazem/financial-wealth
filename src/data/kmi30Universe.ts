@@ -20,7 +20,7 @@ export const DEFAULT_PSX_INDICES: PsxIndexQuote[] = [
   },
   {
     code: 'KSE100',
-    name: 'KSE-100 Benchmark',
+    name: 'PSX-100 (KSE-100)',
     points: 152840.0,
     changePct: 0.62,
     ytdReturnPct: 37.8,
@@ -28,11 +28,19 @@ export const DEFAULT_PSX_INDICES: PsxIndexQuote[] = [
   },
   {
     code: 'KMIALLSHR',
-    name: 'KMI All-Share',
+    name: 'KMIALL (All-Share)',
     points: 89410.5,
     changePct: 0.71,
     ytdReturnPct: 31.4,
     color: '#4f46e5',
+  },
+  {
+    code: 'MZNPETF',
+    name: 'MZNP (Meezan ETF)',
+    points: 17.85,
+    changePct: 0.78,
+    ytdReturnPct: 35.6,
+    color: '#0d9488',
   },
   {
     code: 'ALLSHR',

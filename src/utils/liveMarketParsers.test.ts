@@ -4,6 +4,8 @@ import {
   mapPsxSectorToShariahCategory,
   normalizeMufapDateToIso,
   parseBehtariFundMeta,
+  parseBehtariMutualFundsListingHtml,
+  parseDpsPsxAnnouncementsHtml,
   parseDpsPsxCompanyHtml,
   parseDpsPsxScreenerHtml,
   parseIslamicFundsNavHtml,
@@ -187,3 +189,115 @@ test('mapPsxSectorToShariahCategory maps PSX sector codes into clean Shariah buc
   assert.equal(mapPsxSectorToShariahCategory('Cement', '0804'), 'Cement & Materials');
   assert.equal(mapPsxSectorToShariahCategory('Technology & Communication', '0828'), 'Technology & Telecom');
 });
+
+test('parseBehtariMutualFundsListingHtml parses __NEXT_DATA__ directory with returns, TER, AUM, and Shariah flag', () => {
+  const payload = {
+    props: {
+      pageProps: {
+        view: {
+          page: 1,
+          totalPages: 31,
+          totalItems: 620,
+          categories: [
+            { id: '18', name: 'Shariah Compliant Money Market' },
+            { id: '2', name: 'Equity' },
+          ],
+          amcs: [
+            { id: 'amc-1', name: 'Al Meezan Investment Management Limited' },
+            { id: 'amc-2', name: 'National Investment Trust Limited' },
+          ],
+          funds: [
+            {
+              name: 'Meezan Cash Fund',
+              sy: 'MCF',
+              nav: 53.9875,
+              nav_dt: '2026-12-11',
+              isShariah: true,
+              type: 'Shariah-Compliant',
+              riskProfile: 'Low',
+              category: '18',
+              amc_id: 'amc-1',
+              aum: 174951950000,
+              ter: 0.013,
+              ret: { '365d': 0.1001, ytd: 0.1028 },
+            },
+            {
+              name: 'National Investment Unit Trust',
+              sy: 'NIUT',
+              nav: 112.5,
+              nav_dt: '2026-12-11',
+              isShariah: false,
+              type: 'Conventional',
+              riskProfile: 'High',
+              category: '2',
+              amc_id: 'amc-2',
+              aum: 86144560000,
+              ter: 0.0299,
+              ret: { '365d': -0.0729, ytd: -0.0497 },
+            },
+            {
+              name: 'Zero NAV Fund Should Skip',
+              sy: 'BAD',
+              nav: 0,
+              nav_dt: '2026-12-11',
+              isShariah: true,
+            },
+          ],
+        },
+      },
+    },
+  };
+  const html = `<html><head></head><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(payload)}</script></body></html>`;
+  const parsed = parseBehtariMutualFundsListingHtml(html);
+  assert.ok(parsed);
+  assert.equal(parsed.totalPages, 31);
+  assert.equal(parsed.totalItems, 620);
+  assert.equal(parsed.entries.length, 2);
+
+  assert.equal(parsed.entries[0].fundName, 'Meezan Cash Fund');
+  assert.equal(parsed.entries[0].symbolCode, 'MCF');
+  assert.equal(parsed.entries[0].amcName, 'Al Meezan Investment Management Limited');
+  assert.equal(parsed.entries[0].category, 'Shariah Compliant Money Market');
+  assert.equal(parsed.entries[0].isShariah, true);
+  assert.equal(parsed.entries[0].nav, 53.9875);
+  assert.equal(parsed.entries[0].oneYearReturnPct, 10.01);
+  assert.equal(parsed.entries[0].ytdReturnPct, 10.28);
+  assert.equal(parsed.entries[0].expenseRatioPct, 1.3);
+  assert.equal(parsed.entries[0].aumBln, 174.95);
+
+  assert.equal(parsed.entries[1].isShariah, false);
+  assert.equal(parsed.entries[1].category, 'Equity');
+  assert.equal(parsed.entries[1].oneYearReturnPct, -7.29);
+  assert.equal(parsed.entries[1].ytdReturnPct, -4.97);
+});
+
+test('parseDpsPsxAnnouncementsHtml extracts AGM, EOGM, and book closure notices', () => {
+  const html = `
+    <table>
+      <tbody>
+        <tr>
+          <td>2026-12-12</td>
+          <td>MEBL</td>
+          <td>Meezan Bank Limited</td>
+          <td><a href="/company/MEBL">Notice of Annual General Meeting (AGM) &amp; Book Closure</a></td>
+        </tr>
+        <tr>
+          <td>Dec 10, 2026</td>
+          <td>OGDC</td>
+          <td>Oil &amp; Gas Development Co</td>
+          <td>Board Meeting for Quarterly Financial Results</td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+  const parsed = parseDpsPsxAnnouncementsHtml(html);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].symbol, 'MEBL');
+  assert.equal(parsed[0].category, 'AGM');
+  assert.equal(parsed[0].date, '2026-12-12');
+  assert.equal(parsed[0].url, 'https://dps.psx.com.pk/company/MEBL');
+  assert.equal(parsed[1].symbol, 'OGDC');
+  assert.equal(parsed[1].category, 'FINANCIAL_RESULTS');
+});
+
+

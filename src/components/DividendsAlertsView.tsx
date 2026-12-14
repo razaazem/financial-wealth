@@ -1,5 +1,16 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Bell, Check, CheckCircle2, PauseCircle, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  Bell,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  PauseCircle,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   AlertType,
   DividendRecord,
@@ -7,6 +18,7 @@ import type {
   EvaluatedAlert,
   Kmi30Stock,
   PriceAlert,
+  PsxCorporateAnnouncement,
   PsxHolding,
   TaxFilerStatus,
 } from '../types/portfolio';
@@ -14,6 +26,8 @@ import {
   calculateDividendTax,
   computeMonthlyDividendSeries,
   formatPkr,
+  getShariahTop40Stocks,
+  isShariahTop40Symbol,
 } from '../utils/portfolioMath';
 import { MonthlyDividendBarChart } from './PortfolioCharts';
 
@@ -22,6 +36,7 @@ interface DividendsAlertsViewProps {
   evaluatedAlerts: EvaluatedAlert[];
   holdings: PsxHolding[];
   kmi30Universe: Kmi30Stock[];
+  agmNotices?: PsxCorporateAnnouncement[];
   taxFilerStatus: TaxFilerStatus;
   onChangeFilerStatus: (status: TaxFilerStatus) => void;
   onAddDividend: (record: Omit<DividendRecord, 'id' | 'ownerId'>) => Promise<void>;
@@ -42,11 +57,25 @@ const ALERT_TYPE_LABELS: Record<AlertType, string> = {
   HOLDING_CAP: 'Distinct Stock Cap',
 };
 
+const NOTICE_CATEGORY_BADGES: Record<
+  PsxCorporateAnnouncement['category'],
+  { label: string; cls: string }
+> = {
+  AGM: { label: 'AGM', cls: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+  EOGM: { label: 'EOGM', cls: 'bg-indigo-100 text-indigo-900 border-indigo-200' },
+  BOOK_CLOSURE: { label: 'Book Closure', cls: 'bg-amber-100 text-amber-900 border-amber-200' },
+  PAYOUT: { label: 'Payout', cls: 'bg-teal-100 text-teal-900 border-teal-200' },
+  FINANCIAL_RESULTS: { label: 'Results', cls: 'bg-sky-100 text-sky-900 border-sky-200' },
+  BOARD_MEETING: { label: 'Board Meeting', cls: 'bg-slate-100 text-slate-800 border-slate-200' },
+  NOTICE: { label: 'PSX Notice', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+};
+
 export function DividendsAlertsView({
   dividends,
   evaluatedAlerts,
   holdings,
   kmi30Universe,
+  agmNotices = [],
   taxFilerStatus,
   onChangeFilerStatus,
   onAddDividend,
@@ -59,6 +88,15 @@ export function DividendsAlertsView({
   onToggleAlert,
   onDeleteAlert,
 }: DividendsAlertsViewProps) {
+  const shariahTop40Stocks = useMemo(
+    () => getShariahTop40Stocks(kmi30Universe),
+    [kmi30Universe],
+  );
+  const shariahTop40SymbolSet = useMemo(
+    () => new Set(shariahTop40Stocks.map((s) => s.symbol)),
+    [shariahTop40Stocks],
+  );
+
   // Dividend form state
   const [divSymbol, setDivSymbol] = useState(holdings[0]?.symbol ?? 'MEBL');
   const [dps, setDps] = useState('7.00');
@@ -69,11 +107,12 @@ export function DividendsAlertsView({
   const [divError, setDivError] = useState<string | null>(null);
 
   // Alert form state
-  const [alertSymbol, setAlertSymbol] = useState('MEBL');
+  const [alertSymbol, setAlertSymbol] = useState(shariahTop40Stocks[0]?.symbol ?? 'MEBL');
   const [alertType, setAlertType] = useState<AlertType>('PRICE_ABOVE');
   const [threshold, setThreshold] = useState('250');
   const [note, setNote] = useState('');
   const [alertError, setAlertError] = useState<string | null>(null);
+  const [noticeFilter, setNoticeFilter] = useState<'ALL' | 'AGM_EOGM' | 'BOOK_PAYOUT'>('ALL');
 
   const previewTax = calculateDividendTax(Number(dps) || 0, Number(divShares) || 0, taxFilerStatus);
 
@@ -122,6 +161,10 @@ export function DividendsAlertsView({
       return;
     }
     const sym = alertType === 'HOLDING_CAP' ? 'PORTFOLIO' : alertSymbol.trim().toUpperCase();
+    if (alertType !== 'HOLDING_CAP' && !isShariahTop40Symbol(sym, kmi30Universe)) {
+      setAlertError('Price & yield alerts are strictly restricted to Shariah Top-40 PSX stocks.');
+      return;
+    }
     await onAddAlert({
       symbol: sym,
       alertType,
@@ -131,6 +174,30 @@ export function DividendsAlertsView({
     });
     setNote('');
   }
+
+  const filteredEvaluatedAlerts = useMemo(
+    () =>
+      evaluatedAlerts.filter(
+        (ea) =>
+          ea.alert.alertType === 'HOLDING_CAP' ||
+          ea.alert.symbol === 'PORTFOLIO' ||
+          shariahTop40SymbolSet.has(ea.alert.symbol.toUpperCase()),
+      ),
+    [evaluatedAlerts, shariahTop40SymbolSet],
+  );
+
+  const filteredAgmNotices = useMemo(() => {
+    const shariahOnly = agmNotices.filter(
+      (n) => n.isShariahTop40 || shariahTop40SymbolSet.has(n.symbol.toUpperCase()),
+    );
+    return shariahOnly.filter((n) => {
+      if (noticeFilter === 'AGM_EOGM') return n.category === 'AGM' || n.category === 'EOGM';
+      if (noticeFilter === 'BOOK_PAYOUT') {
+        return n.category === 'BOOK_CLOSURE' || n.category === 'PAYOUT' || n.category === 'FINANCIAL_RESULTS';
+      }
+      return true;
+    });
+  }, [agmNotices, shariahTop40SymbolSet, noticeFilter]);
 
   const pendingConfirmationDividends = dividends.filter(
     (d) => d.status === 'PENDING_CONFIRMATION',
@@ -467,19 +534,27 @@ export function DividendsAlertsView({
         </div>
       </section>
 
-      {/* Right: Customizable Alerts Engine */}
+      {/* Right: Shariah Top-40 Alerts Engine + Live PSX AGM & Corporate Notices */}
       <section className="xl:col-span-5 space-y-6">
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Customizable Price & Cap Alerts
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Price &amp; Yield Alerts
+                </h2>
+                <span
+                  data-testid="shariah-top40-alerts-badge"
+                  className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"
+                >
+                  Shariah &amp; Top-40 Only ({shariahTop40Stocks.length})
+                </span>
+              </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Evaluated continuously against live DPS PSX quotes
+                Alerts are strictly restricted to Top-40 Shariah-compliant PSX stocks on live DPS PSX quotes
               </p>
             </div>
-            <Bell className="w-4 h-4 text-slate-500" aria-hidden="true" />
+            <Bell className="w-4 h-4 text-slate-500 shrink-0 mt-1" aria-hidden="true" />
           </div>
 
           <form onSubmit={handleAddAlertSubmit} className="space-y-3">
@@ -503,10 +578,11 @@ export function DividendsAlertsView({
 
               <div>
                 <label htmlFor="alert-symbol" className="block text-xs font-medium text-slate-700 mb-1">
-                  Ticker
+                  Shariah Top-40 Ticker
                 </label>
                 <select
                   id="alert-symbol"
+                  data-testid="alert-symbol-select"
                   disabled={alertType === 'HOLDING_CAP'}
                   value={alertType === 'HOLDING_CAP' ? 'PORTFOLIO' : alertSymbol}
                   onChange={(e) => setAlertSymbol(e.target.value)}
@@ -515,7 +591,7 @@ export function DividendsAlertsView({
                   {alertType === 'HOLDING_CAP' ? (
                     <option value="PORTFOLIO">PORTFOLIO</option>
                   ) : (
-                    kmi30Universe.map((s) => (
+                    shariahTop40Stocks.map((s) => (
                       <option key={s.symbol} value={s.symbol}>
                         {s.symbol} (PKR {s.price.toFixed(2)})
                       </option>
@@ -567,13 +643,13 @@ export function DividendsAlertsView({
               className="w-full h-10 px-4 text-xs font-medium text-white bg-emerald-800 rounded-lg hover:bg-emerald-900 inline-flex items-center justify-center gap-1.5"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Create Alert Rule</span>
+              <span>Create Shariah Top-40 Alert</span>
             </button>
           </form>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-          {evaluatedAlerts.map((ea) => (
+          {filteredEvaluatedAlerts.map((ea) => (
             <div key={ea.alert.id} className="p-4 flex items-start justify-between gap-3">
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -623,6 +699,115 @@ export function DividendsAlertsView({
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Live PSX AGM, Book Closure & Corporate Notices (Shariah Top-40 Only) */}
+        <div
+          data-testid="psx-agm-notices-panel"
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
+          <div className="p-5 border-b border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <CalendarDays className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    PSX AGM, Book Closure &amp; Corporate Alerts
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Filtered to Shariah Top-40 companies via DPS PSX Announcements &amp; Payouts
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <a
+                  href="https://dps.psx.com.pk/announcements"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                >
+                  <span>PSX AGM / Notices</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+                <a
+                  href="https://dps.psx.com.pk/payouts"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100"
+                >
+                  <span>Payouts</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+                <a
+                  href="https://www.mufap.com.pk/industry-statistics.php"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-md hover:bg-slate-100"
+                >
+                  <span>MUFAP FMR</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  ['ALL', 'All Shariah Top-40'],
+                  ['AGM_EOGM', 'AGM / EOGM'],
+                  ['BOOK_PAYOUT', 'Book Closure & Payouts'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setNoticeFilter(key)}
+                  className={`px-2.5 py-1 font-medium rounded-md border transition-colors ${
+                    noticeFilter === key
+                      ? 'bg-emerald-800 text-white border-emerald-800'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+            {filteredAgmNotices.length === 0 ? (
+              <div className="p-5 text-center text-xs text-slate-500">
+                No announcements matched this filter right now. Open PSX AGM / Notices above for live company circulars.
+              </div>
+            ) : (
+              filteredAgmNotices.slice(0, 12).map((n) => {
+                const badge = NOTICE_CATEGORY_BADGES[n.category] ?? NOTICE_CATEGORY_BADGES.NOTICE;
+                return (
+                  <div key={n.id} className="p-3.5 hover:bg-slate-50 flex items-start justify-between gap-3 text-xs">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-slate-900">{n.symbol}</span>
+                        <span className={`text-[10.5px] font-medium px-1.5 py-0.5 rounded border ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">{n.date}</span>
+                      </div>
+                      <p className="text-slate-700 leading-snug">{n.title}</p>
+                    </div>
+                    <a
+                      href={n.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline shrink-0 whitespace-nowrap"
+                    >
+                      <span>PSX</span>
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    </a>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       </section>
     </div>
